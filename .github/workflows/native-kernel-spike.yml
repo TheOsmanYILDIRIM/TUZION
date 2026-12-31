@@ -1,0 +1,78 @@
+name: Native kernel spike
+on:
+  push:
+    branches: [wave2/native-spike]
+    paths:
+      - 'experiments/native-kernel/**'
+      - '.github/workflows/native-kernel-spike.yml'
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        language: [rust, blood]
+        target: [host, android]
+    defaults:
+      run:
+        shell: bash
+        working-directory: experiments/native-kernel
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Install verified NDK r28c
+        if: matrix.target == 'android'
+        run: |
+          curl --fail --location --retry 2 --proto '=https' https://dl.google.com/android/repository/android-ndk-r28c-linux.zip -o "$RUNNER_TEMP/ndk.zip"
+          echo "a7b54a5de87fecd125a17d54f73c446199e72a64  $RUNNER_TEMP/ndk.zip" | sha1sum -c -
+          unzip -q "$RUNNER_TEMP/ndk.zip" -d "$RUNNER_TEMP"
+          NDK="$RUNNER_TEMP/android-ndk-r28c"
+          grep -E '^Pkg.Revision *= *28\.2\.13676358$' "$NDK/source.properties"
+          echo "ANDROID_NDK_HOME=$NDK" >> "$GITHUB_ENV"
+          echo "NDK_BIN=$NDK/toolchains/llvm/prebuilt/linux-x86_64/bin" >> "$GITHUB_ENV"
+          "$NDK/toolchains/llvm/prebuilt/linux-x86_64/bin/aarch64-linux-android28-clang" --version
+      - name: Rust toolchain
+        if: matrix.language == 'rust'
+        run: |
+          rustup toolchain install 1.85.1 --profile minimal
+          rustc +1.85.1 --version --verbose
+          if [[ "${{ matrix.target }}" == android ]]; then rustup target add --toolchain 1.85.1 aarch64-linux-android; fi
+      - name: Blood release verification
+        if: matrix.language == 'blood'
+        run: |
+          curl --fail --location --retry 2 --proto '=https' https://github.com/anomalyco/blood/releases/download/v0.0.28/blood-0.0.28-linux-x86_64.tar.gz -o "$RUNNER_TEMP/blood.tgz"
+          echo "6722f48ec0407017595c0539682077132385607710f1657e3766884a6483365b  $RUNNER_TEMP/blood.tgz" | sha256sum -c -
+          mkdir "$RUNNER_TEMP/blood-release"
+          tar -xzf "$RUNNER_TEMP/blood.tgz" -C "$RUNNER_TEMP/blood-release"
+          BLOOD="$(find "$RUNNER_TEMP/blood-release" -type f -name blood -print -quit)"
+          test -x "$BLOOD"
+          echo "$(dirname "$BLOOD")" >> "$GITHUB_PATH"
+          "$BLOOD" --version
+      - name: Rust build
+        if: matrix.language == 'rust'
+        run: |
+          mkdir -p out
+          args=()
+          if [[ "${{ matrix.target }}" == android ]]; then
+            args+=(--target aarch64-linux-android -C "linker=$NDK_BIN/aarch64-linux-android28-clang" -C link-arg=-Wl,-z,max-page-size=16384)
+          fi
+          rustc +1.85.1 --edition=2021 --crate-type=cdylib -C opt-level=2 -C panic=abort "${args[@]}" rust/lib.rs -o out/libkernel.so
+      - name: Blood build and generated C header
+        if: matrix.language == 'blood'
+        run: |
+          mkdir -p out
+          args=()
+          if [[ "${{ matrix.target }}" == android ]]; then args+=(--target android-arm64); fi
+          (cd blood && blood build native_kernel --emit cdylib --emit-header ../out/blood.h -o ../out/libkernel.so "${args[@]}")
+          cat out/blood.h
+          printf '#include "abi.h"\n#include "out/blood.h"\n' | clang -x c -std=c11 -Wall -Wextra -Werror -fsyntax-only -I. -
+      - name: Shared host golden vectors
+        if: matrix.target == 'host'
+        run: python3 golden.py "${{ matrix.language }}" out/libkernel.so
+      - name: Android ELF / ABI checks
+        if: matrix.target == 'android'
+        run: python3 inspect_elf.py out/libkernel.so "$NDK_BIN/llvm-readelf" "$NDK_BIN/llvm-nm"
