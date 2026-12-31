@@ -29,6 +29,7 @@ import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -68,6 +69,7 @@ private sealed interface Preview {
 @Composable
 internal fun Studio(resumeRevision: Int) {
     val context = LocalContext.current
+    val resources = LocalResources.current
     val store = remember(context.applicationContext) { SelectionStore(context) }
     var items by remember(store) { mutableStateOf(store.list()) }
     var selected by remember(store) { mutableStateOf(store.draftUri()?.let { uri -> items.firstOrNull { it.uri == uri }?.uri } ?: items.firstOrNull()?.uri) }
@@ -82,7 +84,7 @@ internal fun Studio(resumeRevision: Int) {
     val dark = theme == "dark" || (theme != "light" && isSystemInDarkTheme())
     val item = items.firstOrNull { it.uri == selected }
 
-    fun notify(message: Int) { scope.launch { snack.showSnackbar(context.getString(message)) } }
+    fun notify(message: Int) { scope.launch { snack.showSnackbar(resources.getString(message)) } }
     fun change(value: LocalItem) {
         val n = value.normalized()
         items = if (items.any { it.uri == n.uri }) items.map { if (it.uri == n.uri) n else it } else items + n
