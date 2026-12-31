@@ -1,0 +1,7 @@
+Package {
+    name: "native_kernel"
+    src: "."
+    toolchain: "0.0.28"
+    caps: []
+    ffi: Ffi { symbols: ["tuz_kernel_abi_version", "tuz_ease_v1", "tuz_crop_v1"] }
+}
