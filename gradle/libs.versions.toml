@@ -4,8 +4,10 @@ kotlin = "2.5.0"
 compose-bom = "2026.09.00"
 activity = "1.12.4"
 junit = "4.13.2"
+media3 = "1.10.0"
 
 [libraries]
+androidx-media3-exoplayer = { module = "androidx.media3:media3-exoplayer", version.ref = "media3" }
 androidx-activity-compose = { module = "androidx.activity:activity-compose", version.ref = "activity" }
 androidx-compose-bom = { module = "androidx.compose:compose-bom", version.ref = "compose-bom" }
 androidx-compose-ui = { module = "androidx.compose.ui:ui" }
