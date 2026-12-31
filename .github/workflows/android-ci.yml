@@ -30,11 +30,22 @@ jobs:
         with:
           distribution: temurin
           java-version: '17'
-      - name: Install pinned Android SDK packages
-        uses: android-actions/setup-android@9fc6c4e9069bf8d3d10b2204b1fb8f6ef7065407
-        with:
-          cmdline-tools-version: "12266719"
-          packages: "platforms;android-37 build-tools;36.0.0"
+      - name: Install verified Android command-line tools and SDK packages
+        shell: bash
+        run: |
+          set -euo pipefail
+          sdk="${ANDROID_HOME:?ANDROID_HOME is missing}"
+          tmp="$(mktemp -d)"
+          trap 'rm -rf "$tmp"' EXIT
+          curl --fail --show-error --silent --location --retry 2 https://dl.google.com/android/repository/commandlinetools-linux-15859902_latest.zip -o "$tmp/tools.zip"
+          echo "4e4c464f145a7512b57d088ac6c278c03c9eea610886b35a5e0804e74eedf583  $tmp/tools.zip" | sha256sum --check --strict
+          unzip -q "$tmp/tools.zip" -d "$tmp"
+          tool="$tmp/cmdline-tools/bin/sdkmanager"
+          "$tool" --sdk_root="$sdk" --version
+          "$tool" --sdk_root="$sdk" --list > "$tmp/packages.txt"
+          grep -E 'platforms;android-(36|37)|build-tools;36.0.0' "$tmp/packages.txt" || true
+          "$tool" --sdk_root="$sdk" "platforms;android-37" "build-tools;36.0.0"
+          test -f "$sdk/platforms/android-37/android.jar"
       - name: Compile, test, lint and assemble debug APK
         run: ./gradlew --no-daemon --stacktrace :core:domain:test :app:testDebugUnitTest :app:lintDebug :app:assembleDebug
       - name: Record APK and build provenance
