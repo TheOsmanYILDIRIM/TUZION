@@ -44,8 +44,8 @@ jobs:
           "$tool" --sdk_root="$sdk" --version
           "$tool" --sdk_root="$sdk" --list > "$tmp/packages.txt"
           grep -E 'platforms;android-(36|37)|build-tools;36.0.0' "$tmp/packages.txt" || true
-          "$tool" --sdk_root="$sdk" "platforms;android-37" "build-tools;36.0.0"
-          test -f "$sdk/platforms/android-37/android.jar"
+          "$tool" --sdk_root="$sdk" "platforms;android-37.0" "build-tools;36.0.0"
+          test -f "$sdk/platforms/android-37.0/android.jar"
       - name: Compile, test, lint and assemble debug APK
         run: ./gradlew --no-daemon --stacktrace :core:domain:test :app:testDebugUnitTest :app:lintDebug :app:assembleDebug
       - name: Record APK and build provenance
