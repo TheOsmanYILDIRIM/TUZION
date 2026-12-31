@@ -1,0 +1,391 @@
+package io.github.theosmanyildirim.tuzion.graphics
+
+import android.content.res.AssetManager
+import android.graphics.Bitmap
+import android.opengl.EGL14
+import android.opengl.EGLConfig
+import android.opengl.EGLContext
+import android.opengl.EGLDisplay
+import android.opengl.EGLSurface
+import android.opengl.GLES30 as GL
+import android.opengl.GLUtils
+import android.view.Surface
+
+/** Expected surface/context failures invalidate the active generation. */
+class RendererFailure(message: String) : IllegalStateException(message)
+
+/** Shares the renderer's EGL initialization lease across its independent engine threads. */
+private object DisplayLease {
+    private var users = 0
+    private var display = EGL14.EGL_NO_DISPLAY
+
+    @Synchronized
+    fun acquire(): EGLDisplay {
+        if (users == 0) {
+            val candidate = EGL14.eglGetDisplay(EGL14.EGL_DEFAULT_DISPLAY)
+            if (candidate == EGL14.EGL_NO_DISPLAY) throw eglFailure("eglGetDisplay")
+            if (!EGL14.eglInitialize(candidate, IntArray(1), 0, IntArray(1), 0)) {
+                throw eglFailure("eglInitialize")
+            }
+            display = candidate
+        }
+        users++
+        return display
+    }
+
+    @Synchronized
+    fun release(value: EGLDisplay) {
+        check(users > 0 && value == display)
+        if (--users == 0) {
+            EGL14.eglTerminate(display)
+            display = EGL14.EGL_NO_DISPLAY
+        }
+    }
+}
+
+private fun eglFailure(operation: String): RendererFailure =
+    RendererFailure("$operation failed: EGL 0x${EGL14.eglGetError().toString(16)}")
+
+/**
+ * Standalone renderer. Construct and call every method on one dedicated owner thread.
+ * No timers, callbacks, Surface.release(), bitmap recycling or retained Bitmap references.
+ * Attach generations must strictly increase (including after failed attach/context loss).
+ * Stale submit/upload/resize/draw/detach are ignored (false); close is permanent.
+ */
+class PhotoRenderer(private val assets: AssetManager) : AutoCloseable {
+    private val owner = Thread.currentThread()
+    private var closed = false
+    private var lastGeneration = -1L
+    private var activeGeneration = -1L
+    private var display: EGLDisplay = EGL14.EGL_NO_DISPLAY
+    private var context: EGLContext = EGL14.EGL_NO_CONTEXT
+    private var window: EGLSurface = EGL14.EGL_NO_SURFACE
+    private var width = 0
+    private var height = 0
+    private var scene = PhotoScene()
+    private var photoProgram: Program? = null
+    private var dustProgram: Program? = null
+    private var vao = 0
+    private var photoTexture = 0
+    private var maskTexture = 0
+    private var photoWidth = 0
+    private var photoHeight = 0
+    private var uploadRevision = -1L
+    private var maxTextureSize = 0
+    private var lastTime = -1L
+    private val query = IntArray(1)
+
+    private fun ownerCheck() {
+        check(Thread.currentThread() === owner) { "Renderer owner thread violation" }
+    }
+
+    private fun active(generation: Long): Boolean {
+        ownerCheck()
+        return !closed && activeGeneration >= 0 && generation == activeGeneration
+    }
+
+    fun attach(surface: Surface, generation: Long, width: Int, height: Int) {
+        ownerCheck()
+        check(!closed)
+        require(generation >= 0 && generation > lastGeneration)
+        require(width > 0 && height > 0 && surface.isValid)
+        check(EGL14.eglGetCurrentContext() == EGL14.EGL_NO_CONTEXT ||
+            EGL14.eglGetCurrentContext() == context) { "Dedicated EGL thread required" }
+        releaseAttachment()
+        lastGeneration = generation
+        try {
+            display = DisplayLease.acquire()
+            val attrs = intArrayOf(
+                EGL14.EGL_SURFACE_TYPE, EGL14.EGL_WINDOW_BIT,
+                EGL14.EGL_RENDERABLE_TYPE, 0x40, // EGL_OPENGL_ES3_BIT_KHR
+                EGL14.EGL_RED_SIZE, 8, EGL14.EGL_GREEN_SIZE, 8,
+                EGL14.EGL_BLUE_SIZE, 8, EGL14.EGL_ALPHA_SIZE, 8,
+                EGL14.EGL_DEPTH_SIZE, 0, EGL14.EGL_STENCIL_SIZE, 0,
+                EGL14.EGL_NONE,
+            )
+            val configs = arrayOfNulls<EGLConfig>(1)
+            val count = IntArray(1)
+            if (!EGL14.eglChooseConfig(display, attrs, 0, configs, 0, 1, count, 0) || count[0] == 0) {
+                throw eglFailure("eglChooseConfig ES3 RGBA8")
+            }
+            val config = configs[0] ?: throw RendererFailure("No EGL config")
+            if (!EGL14.eglBindAPI(EGL14.EGL_OPENGL_ES_API)) throw eglFailure("eglBindAPI")
+            context = EGL14.eglCreateContext(display, config, EGL14.EGL_NO_CONTEXT,
+                intArrayOf(EGL14.EGL_CONTEXT_CLIENT_VERSION, 3, EGL14.EGL_NONE), 0)
+            if (context == EGL14.EGL_NO_CONTEXT) throw eglFailure("eglCreateContext")
+            window = EGL14.eglCreateWindowSurface(display, config, surface, intArrayOf(EGL14.EGL_NONE), 0)
+            if (window == EGL14.EGL_NO_SURFACE) throw eglFailure("eglCreateWindowSurface")
+            makeCurrent()
+            GL.glGetIntegerv(GL.GL_MAX_TEXTURE_SIZE, query, 0)
+            maxTextureSize = minOf(query[0], 4096)
+            if (maxTextureSize <= 0) throw RendererFailure("No supported texture size")
+            GL.glGenVertexArrays(1, query, 0)
+            vao = query[0]
+            if (vao == 0) throw RendererFailure("No vertex array")
+            GL.glBindVertexArray(vao)
+            photoProgram = program("photo", listOf("uPhoto", "uMask", "uCrop", "uTexel", "uWind",
+                "uPhase", "uExposure", "uSaturation", "uVignette"))
+            dustProgram = program("dust", listOf("uSeed", "uPhase", "uViewport", "uRadius", "uOpacity"))
+            GL.glDisable(GL.GL_DEPTH_TEST)
+            GL.glDisable(GL.GL_CULL_FACE)
+            GL.glDisable(GL.GL_SCISSOR_TEST)
+            GL.glDisable(GL.GL_DITHER)
+            checkGl("initialize")
+            this.width = width
+            this.height = height
+            activeGeneration = generation
+        } catch (e: Exception) {
+            releaseAttachment()
+            throw e
+        }
+    }
+
+    fun resize(generation: Long, width: Int, height: Int): Boolean {
+        if (!active(generation)) return false
+        require(width > 0 && height > 0)
+        this.width = width
+        this.height = height
+        return true
+    }
+
+    fun submit(generation: Long, snapshot: PhotoScene): Boolean {
+        if (!active(generation)) return false
+        scene = snapshot
+        return true
+    }
+
+    /**
+     * Synchronous upload; caller keeps both bitmaps live and immutable until return.
+     * Software ARGB_8888, sRGB, opaque photo and optional opaque grayscale red-channel mask.
+     * Caller normalizes EXIF/color and flattens alpha before passing. Revision covers BOTH assets;
+     * equal revision is a no-op, older revision rejected. After reattach upload again.
+     * Never silently rescale an oversized source. No persistent CPU copy.
+     */
+    fun upload(generation: Long, revision: Long, photo: Bitmap, mask: Bitmap? = null): Boolean {
+        if (!active(generation)) return false
+        require(revision >= 0)
+        if (revision < uploadRevision) return false
+        if (revision == uploadRevision) return true
+        validateBitmap(photo)
+        if (mask != null) {
+            validateBitmap(mask)
+            require(mask.width == photo.width && mask.height == photo.height) { "Mask must match source dimensions" }
+        }
+        return gpu {
+            makeCurrent()
+            val nextPhoto = texture(photo)
+            var nextMask = 0
+            try {
+                if (mask != null) nextMask = texture(mask)
+            } catch (e: Exception) {
+                deleteTexture(nextPhoto)
+                throw e
+            }
+            deleteTexture(photoTexture)
+            deleteTexture(maskTexture)
+            photoTexture = nextPhoto
+            maskTexture = nextMask
+            photoWidth = photo.width
+            photoHeight = photo.height
+            uploadRevision = revision
+            true
+        }
+    }
+
+    /** Draw once. False means stale generation, missing photo, or pending native resize. */
+    fun draw(generation: Long, monotonicNanos: Long): Boolean {
+        if (!active(generation) || photoTexture == 0) return false
+        require(monotonicNanos >= 0 && monotonicNanos >= lastTime) { "Nonmonotonic frame time" }
+        check(scene.windAmplitude == 0f || maskTexture != 0) { "Enabled wind requires a mask" }
+        return gpu {
+            makeCurrent()
+            // Native window size can lag onSurfaceChanged; never draw into the wrong crop.
+            if (surfaceDimension(EGL14.EGL_WIDTH) != width || surfaceDimension(EGL14.EGL_HEIGHT) != height) {
+                return@gpu false
+            }
+            GL.glViewport(0, 0, width, height)
+            GL.glBindVertexArray(vao)
+            GL.glDisable(GL.GL_BLEND)
+            val crop = coverCrop(photoWidth, photoHeight, width, height, scene.crop)
+            val p = checkNotNull(photoProgram)
+            GL.glUseProgram(p.handle)
+            GL.glActiveTexture(GL.GL_TEXTURE0)
+            GL.glBindTexture(GL.GL_TEXTURE_2D, photoTexture)
+            GL.glUniform1i(p["uPhoto"], 0)
+            GL.glActiveTexture(GL.GL_TEXTURE1)
+            GL.glBindTexture(GL.GL_TEXTURE_2D, if (maskTexture != 0) maskTexture else photoTexture)
+            GL.glUniform1i(p["uMask"], 1)
+            GL.glUniform4f(p["uCrop"], crop.x, crop.y, crop.width, crop.height)
+            GL.glUniform2f(p["uTexel"], 1f / photoWidth, 1f / photoHeight)
+            GL.glUniform1f(p["uWind"], scene.windAmplitude)
+            GL.glUniform1f(p["uPhase"], loopPhase(monotonicNanos, scene.windPeriodNanos))
+            GL.glUniform1f(p["uExposure"], scene.exposure)
+            GL.glUniform1f(p["uSaturation"], scene.saturation)
+            GL.glUniform1f(p["uVignette"], scene.vignette)
+            GL.glDrawArrays(GL.GL_TRIANGLE_STRIP, 0, 4)
+            if (scene.dustActive) {
+                val d = checkNotNull(dustProgram)
+                GL.glUseProgram(d.handle)
+                GL.glUniform1ui(d["uSeed"], scene.dustSeed)
+                GL.glUniform1f(d["uPhase"], loopPhase(monotonicNanos, 8_000_000_000L))
+                GL.glUniform2f(d["uViewport"], width.toFloat(), height.toFloat())
+                GL.glUniform1f(d["uRadius"], scene.dustRadius)
+                GL.glUniform1f(d["uOpacity"], scene.dustOpacity)
+                GL.glEnable(GL.GL_BLEND)
+                GL.glBlendFunc(GL.GL_ONE, GL.GL_ONE_MINUS_SRC_ALPHA)
+                GL.glDrawArraysInstanced(GL.GL_TRIANGLE_STRIP, 0, 4, scene.dustCount)
+                GL.glDisable(GL.GL_BLEND)
+            }
+            checkGl("draw")
+            if (!EGL14.eglSwapBuffers(display, window)) throw eglFailure("eglSwapBuffers")
+            lastTime = monotonicNanos
+            true
+        }
+    }
+
+    fun detach(generation: Long): Boolean {
+        if (!active(generation)) return false
+        releaseAttachment()
+        return true
+    }
+
+    override fun close() {
+        ownerCheck()
+        if (closed) return
+        releaseAttachment()
+        closed = true
+    }
+
+    private fun validateBitmap(bitmap: Bitmap) {
+        require(!bitmap.isRecycled && bitmap.config == Bitmap.Config.ARGB_8888)
+        require(bitmap.width in 1..maxTextureSize && bitmap.height in 1..maxTextureSize) {
+            "Bitmap exceeds explicit texture limit $maxTextureSize"
+        }
+        require(!bitmap.hasAlpha()) { "Caller must provide an opaque bitmap" }
+        require(bitmap.colorSpace?.isSrgb == true) { "Caller must normalize bitmap to sRGB" }
+    }
+
+    private fun makeCurrent() {
+        if (EGL14.eglGetCurrentContext() == context && EGL14.eglGetCurrentSurface(EGL14.EGL_DRAW) == window) return
+        if (!EGL14.eglMakeCurrent(display, window, window, context)) throw eglFailure("eglMakeCurrent")
+    }
+
+    private fun surfaceDimension(attribute: Int): Int {
+        if (!EGL14.eglQuerySurface(display, window, attribute, query, 0)) throw eglFailure("eglQuerySurface")
+        return query[0]
+    }
+
+    private inline fun <T> gpu(block: () -> T): T {
+        try {
+            return block()
+        } catch (e: RuntimeException) {
+            // Context lost / bad window / GL failure: never keep invalid handles or swap again.
+            releaseAttachment()
+            throw e
+        }
+    }
+
+    private fun texture(bitmap: Bitmap): Int {
+        GL.glActiveTexture(GL.GL_TEXTURE0)
+        GL.glGenTextures(1, query, 0)
+        val id = query[0]
+        if (id == 0) throw RendererFailure("Texture allocation failed")
+        try {
+            GL.glBindTexture(GL.GL_TEXTURE_2D, id)
+            GL.glTexParameteri(GL.GL_TEXTURE_2D, GL.GL_TEXTURE_MIN_FILTER, GL.GL_LINEAR)
+            GL.glTexParameteri(GL.GL_TEXTURE_2D, GL.GL_TEXTURE_MAG_FILTER, GL.GL_LINEAR)
+            GL.glTexParameteri(GL.GL_TEXTURE_2D, GL.GL_TEXTURE_WRAP_S, GL.GL_CLAMP_TO_EDGE)
+            GL.glTexParameteri(GL.GL_TEXTURE_2D, GL.GL_TEXTURE_WRAP_T, GL.GL_CLAMP_TO_EDGE)
+            GL.glPixelStorei(GL.GL_UNPACK_ALIGNMENT, 4)
+            GLUtils.texImage2D(GL.GL_TEXTURE_2D, 0, bitmap, 0)
+            checkGl("texture upload")
+            return id
+        } catch (e: Exception) {
+            deleteTexture(id)
+            throw e
+        }
+    }
+
+    private fun deleteTexture(id: Int) {
+        if (id != 0) GL.glDeleteTextures(1, intArrayOf(id), 0)
+    }
+
+    private data class Program(val handle: Int, val uniforms: Map<String, Int>) {
+        operator fun get(name: String): Int = uniforms.getValue(name)
+    }
+
+    private fun shader(name: String, type: Int): Int {
+        val source = assets.open("tuzion_graphics/$name").bufferedReader().use { it.readText() }
+        val handle = GL.glCreateShader(type)
+        if (handle == 0) throw RendererFailure("No shader: $name")
+        GL.glShaderSource(handle, source)
+        GL.glCompileShader(handle)
+        GL.glGetShaderiv(handle, GL.GL_COMPILE_STATUS, query, 0)
+        if (query[0] == 0) {
+            val log = GL.glGetShaderInfoLog(handle)
+            GL.glDeleteShader(handle)
+            throw RendererFailure("$name: $log")
+        }
+        return handle
+    }
+
+    private fun program(name: String, uniforms: List<String>): Program {
+        val vertex = shader("$name.vert", GL.GL_VERTEX_SHADER)
+        var fragment = 0
+        var handle = 0
+        try {
+            fragment = shader("$name.frag", GL.GL_FRAGMENT_SHADER)
+            handle = GL.glCreateProgram()
+            if (handle == 0) throw RendererFailure("No program: $name")
+            GL.glAttachShader(handle, vertex)
+            GL.glAttachShader(handle, fragment)
+            GL.glLinkProgram(handle)
+            GL.glGetProgramiv(handle, GL.GL_LINK_STATUS, query, 0)
+            if (query[0] == 0) throw RendererFailure("$name: ${GL.glGetProgramInfoLog(handle)}")
+            val locations = uniforms.associateWith { GL.glGetUniformLocation(handle, it) }
+            if (locations.values.any { it < 0 }) throw RendererFailure("Missing uniform: $name")
+            return Program(handle, locations)
+        } catch (e: Exception) {
+            if (handle != 0) GL.glDeleteProgram(handle)
+            throw e
+        } finally {
+            GL.glDeleteShader(vertex)
+            if (fragment != 0) GL.glDeleteShader(fragment)
+        }
+    }
+
+    private fun checkGl(operation: String) {
+        val error = GL.glGetError()
+        if (error != GL.GL_NO_ERROR) throw RendererFailure("$operation failed: GL 0x${error.toString(16)}")
+    }
+
+    private fun releaseAttachment() {
+        activeGeneration = -1L
+        if (display != EGL14.EGL_NO_DISPLAY) {
+            // Destruction of the context releases all GL resources, including partial allocations.
+            // No GL calls on a lost context or another engine's context.
+            if (context != EGL14.EGL_NO_CONTEXT && EGL14.eglGetCurrentContext() == context) {
+                EGL14.eglMakeCurrent(display, EGL14.EGL_NO_SURFACE, EGL14.EGL_NO_SURFACE, EGL14.EGL_NO_CONTEXT)
+            }
+            if (window != EGL14.EGL_NO_SURFACE) EGL14.eglDestroySurface(display, window)
+            if (context != EGL14.EGL_NO_CONTEXT) EGL14.eglDestroyContext(display, context)
+            DisplayLease.release(display)
+        }
+        display = EGL14.EGL_NO_DISPLAY
+        context = EGL14.EGL_NO_CONTEXT
+        window = EGL14.EGL_NO_SURFACE
+        vao = 0
+        photoProgram = null
+        dustProgram = null
+        photoTexture = 0
+        maskTexture = 0
+        photoWidth = 0
+        photoHeight = 0
+        uploadRevision = -1L
+        maxTextureSize = 0
+        lastTime = -1L
+        width = 0
+        height = 0
+        scene = PhotoScene()
+    }
+}
