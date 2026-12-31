@@ -15,9 +15,11 @@ import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.os.PowerManager
+import android.os.Parcel
 import android.service.wallpaper.WallpaperService
 import android.util.Log
 import android.view.SurfaceHolder
+import android.view.Surface
 import androidx.media3.common.C
 import androidx.media3.common.MediaItem
 import androidx.media3.common.PlaybackException
@@ -46,12 +48,13 @@ class TuzionWallpaperService : WallpaperService() {
      */
     private inner class WallpaperEngine : Engine() {
         private val main = Handler(Looper.getMainLooper())
-        private val power = getSystemService(PowerManager::class.java)
+        private val power = requireNotNull(getSystemService(PowerManager::class.java))
         private val gate = RenderGate()
         private val decoder = ThreadPoolExecutor(1, 1, 0L, TimeUnit.MILLISECONDS,
             LinkedBlockingQueue(1))
         private lateinit var store: WallpaperSelection
         private var holder: SurfaceHolder? = null
+        private var canvasSurface: Surface? = null
         private var width = 0
         private var height = 0
         private var offset: Float? = null
@@ -127,7 +130,8 @@ class TuzionWallpaperService : WallpaperService() {
 
         private fun replaceSurface(newHolder: SurfaceHolder, w: Int = 0, h: Int = 0) {
             // Stop the old producer before publishing a new surface generation.
-            val detached = stopVideo(remember = true)
+            val detachedVideo = stopVideo(remember = true)
+            val detached = releaseCanvas() && detachedVideo
             cancelPhoto()
             main.removeCallbacks(update)
             gate.surface(w > 0 && h > 0 && newHolder.surface.isValid)
@@ -204,8 +208,7 @@ class TuzionWallpaperService : WallpaperService() {
                 completedKey = null
                 bitmap = null
                 if (player == null) {
-                    drawStatic(next) // one safe placeholder before assigning the video producer
-                    startVideo(uri)
+                    if (releaseCanvas()) startVideo(uri)
                 }
                 return
             }
@@ -269,11 +272,29 @@ class TuzionWallpaperService : WallpaperService() {
 
         private fun drawStatic(next: Selection) {
             if (!canDraw() || player != null) return
-            val output = holder ?: return
+            val output = canvasSurface ?: try {
+                // Own a separate Surface wrapper, never release the framework's holder Surface.
+                // Parcel flags=0 preserve the original; release() destroys this wrapper's HWUI
+                // context before MediaCodec is allowed to connect to the underlying queue.
+                val parcel = Parcel.obtain()
+                try {
+                    val source = holder?.surface ?: return
+                    source.writeToParcel(parcel, 0)
+                    parcel.setDataPosition(0)
+                    Surface.CREATOR.createFromParcel(parcel).also { canvasSurface = it }
+                } finally {
+                    parcel.recycle()
+                }
+            } catch (_: RuntimeException) {
+                return
+            }
             val canvas: Canvas = try {
                 output.lockHardwareCanvas()
             } catch (_: RuntimeException) {
-                try { output.lockCanvas() ?: return } catch (_: RuntimeException) { return }
+                // CPU lockCanvas attaches for the lifetime of the BufferQueue; never use it
+                // on a wallpaper surface that may later be a MediaCodec output.
+                releaseCanvas()
+                return
             }
             try {
                 canvas.drawColor(0xff16283a.toInt())
@@ -285,6 +306,8 @@ class TuzionWallpaperService : WallpaperService() {
                     matrix.postTranslate(crop.left, crop.top)
                     canvas.drawBitmap(image, matrix, paint)
                 }
+            } catch (_: RuntimeException) {
+                canvas.drawColor(0xff16283a.toInt())
             } finally {
                 try {
                     output.unlockCanvasAndPost(canvas)
@@ -292,6 +315,18 @@ class TuzionWallpaperService : WallpaperService() {
                 } catch (_: RuntimeException) {
                     dirty = true
                 }
+            }
+        }
+
+        private fun releaseCanvas(): Boolean {
+            val local = canvasSurface ?: return blockedEpoch != gate.generation
+            canvasSurface = null
+            return try {
+                local.release()
+                true
+            } catch (_: RuntimeException) {
+                blockedEpoch = gate.generation
+                false
             }
         }
 
@@ -315,6 +350,12 @@ class TuzionWallpaperService : WallpaperService() {
                 local.addListener(object : Player.Listener {
                     override fun onPlayerError(error: PlaybackException) {
                         videoFailed(local, uri)
+                    }
+                    override fun onPlaybackStateChanged(playbackState: Int) {
+                        if (playbackState == Player.STATE_READY &&
+                            !local.currentTracks.isTypeSelected(C.TRACK_TYPE_VIDEO)) {
+                            videoFailed(local, uri)
+                        }
                     }
                     override fun onTracksChanged(tracks: Tracks) {
                         if (!tracks.isEmpty && !tracks.isTypeSelected(C.TRACK_TYPE_VIDEO)) {
@@ -380,6 +421,7 @@ class TuzionWallpaperService : WallpaperService() {
             main.removeCallbacks(update)
             cancelPhoto()
             stopVideo(remember = true)
+            releaseCanvas()
             dirty = true
         }
 
