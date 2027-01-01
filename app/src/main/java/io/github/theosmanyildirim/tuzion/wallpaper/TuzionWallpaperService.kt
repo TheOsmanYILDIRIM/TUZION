@@ -7,6 +7,7 @@ import android.content.IntentFilter
 import android.content.SharedPreferences
 import android.graphics.Bitmap
 import android.graphics.Canvas
+import android.graphics.ColorSpace
 import android.graphics.ImageDecoder
 import android.graphics.Matrix
 import android.graphics.Paint
@@ -15,6 +16,7 @@ import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.os.PowerManager
+import android.os.SystemClock
 import android.os.Parcel
 import android.service.wallpaper.WallpaperService
 import android.util.Log
@@ -32,6 +34,7 @@ import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.mediacodec.MediaCodecSelector
 import androidx.media3.exoplayer.source.ProgressiveMediaSource
+import io.github.theosmanyildirim.tuzion.graphics.PhotoScene
 import java.util.concurrent.Future
 import java.util.concurrent.LinkedBlockingQueue
 import java.util.concurrent.ThreadPoolExecutor
@@ -41,10 +44,10 @@ import java.util.concurrent.TimeUnit
 class TuzionWallpaperService : WallpaperService() {
     override fun onCreateEngine(): Engine = WallpaperEngine()
 
-    private data class PhotoKey(val uri: Uri, val width: Int, val height: Int)
+    private data class PhotoKey(val uri: Uri, val width: Int, val height: Int, val effects: Boolean)
 
     /** All surface and player operations are serialized on Android's engine/main looper.
-     * Only bounded image decoding runs off-thread; completion must pass its epoch/token.
+     * Bounded image decoding and GLES have independent owning workers; completion passes epoch/token.
      */
     private inner class WallpaperEngine : Engine() {
         private val main = Handler(Looper.getMainLooper())
@@ -69,6 +72,12 @@ class TuzionWallpaperService : WallpaperService() {
         private var completedKey: PhotoKey? = null
         private var decodeToken = 0L
         private var bitmap: Bitmap? = null
+        private var effects: EffectSession? = null
+        private var effectInput: EffectFrame? = null
+        private var effectInFlight = false
+        private var effectFailure: Selection? = null
+        private var nextEffectAt = 0L
+        private val effectTick = Runnable { renderEffectFrame() }
         private var player: ExoPlayer? = null
         private var playerUri: Uri? = null
         private var failedVideo: Uri? = null
@@ -133,6 +142,8 @@ class TuzionWallpaperService : WallpaperService() {
 
         private fun replaceSurface(newHolder: SurfaceHolder, w: Int = 0, h: Int = 0) {
             // Stop the old producer before publishing a new surface generation.
+            stopEffects()
+            effectFailure = null
             val detachedVideo = stopVideo(remember = true)
             val detached = releaseCanvas() && detachedVideo
             cancelPhoto()
@@ -180,19 +191,22 @@ class TuzionWallpaperService : WallpaperService() {
         private fun requestUpdate() {
             // Preference callbacks and platform events are coalesced, never a repeating timer.
             if (gate.open) {
+                main.removeCallbacks(effectTick)
                 main.removeCallbacks(update)
                 main.post(update)
             }
         }
 
         private fun canDraw(): Boolean = gate.open && blockedEpoch != gate.generation &&
-            holder?.surface?.isValid == true && width > 0 && height > 0
+            holder?.surface?.isValid == true && width > 0 && height > 0 && effects?.stopping != true
 
         private fun reconcile() {
             if (!canDraw()) return
             val next = store.read()
             if (selection != next) {
+                effectFailure = null
                 if (selection?.uri != next.uri || selection?.video != next.video) {
+                    stopEffects()
                     stopVideo(remember = false)
                     savedUri = null
                     savedPosition = 0L
@@ -211,13 +225,13 @@ class TuzionWallpaperService : WallpaperService() {
                 completedKey = null
                 bitmap = null
                 if (player == null) {
-                    if (releaseCanvas()) startVideo(uri)
+                    if (stopEffects() && releaseCanvas()) startVideo(uri)
                 }
                 return
             }
             if (!stopVideo(remember = false) || !canDraw()) return
             if (!next.video && uri != null) {
-                val key = PhotoKey(uri, width, height)
+                val key = PhotoKey(uri, width, height, !next.effects.effectsIdentity)
                 if (completedKey != key && pendingKey != key) {
                     cancelPhoto()
                     // Keep the last decoded bitmap during a resize, but never across selection changes.
@@ -228,7 +242,76 @@ class TuzionWallpaperService : WallpaperService() {
                 completedKey = null
                 bitmap = null
             }
+            val image = bitmap
+            val scene = next.effectScene(offset)
+            val ready = uri != null && image != null && completedKey == PhotoKey(uri, width, height, true)
+            if (!next.video && !scene.effectsIdentity && effectFailure != next && ready && image != null) {
+                if (effects == null && !releaseCanvas()) return
+                val output = holder?.surface ?: return
+                if (effects == null) {
+                    effects = EffectSession(assets, main, output, gate.generation, width, height,
+                        onClosed = { session, success ->
+                            if (effects === session) {
+                                effects = null
+                                effectInFlight = false
+                                if (!success) blockedEpoch = gate.generation
+                                dirty = true
+                                requestUpdate()
+                            }
+                        })
+                    nextEffectAt = 0L
+                    dirty = true
+                }
+                effectInput = EffectFrame(image, scene, next.fps)
+                scheduleEffect()
+                return
+            }
+            if (!stopEffects()) return
             if (dirty) drawStatic(next)
+        }
+
+        private fun scheduleEffect() {
+            main.removeCallbacks(effectTick)
+            val input = effectInput ?: return
+            if (!shouldRenderEffect(canDraw(), effectInFlight, dirty, input.scene)) return
+            val at = if (input.scene.motionActive) maxOf(SystemClock.uptimeMillis(), nextEffectAt)
+                else SystemClock.uptimeMillis()
+            main.postAtTime(effectTick, at)
+        }
+
+        private fun renderEffectFrame() {
+            val input = effectInput ?: return
+            val session = effects ?: return
+            if (!shouldRenderEffect(canDraw(), effectInFlight, dirty, input.scene)) return
+            val epoch = gate.generation
+            effectInFlight = true
+            dirty = false
+            nextEffectAt = SystemClock.uptimeMillis() + frameIntervalMillis(input.fps)
+            session.render(input) { failure ->
+                if (effects === session && gate.accepts(epoch) && !session.stopping) {
+                    effectInFlight = false
+                    if (failure != null) {
+                        Log.w("TuzionWallpaper", "GLES effects unavailable; Canvas fallback", failure)
+                        effectFailure = selection
+                        stopEffects()
+                        dirty = true
+                        requestUpdate()
+                    } else scheduleEffect()
+                }
+            }
+        }
+
+        private fun stopEffects(): Boolean {
+            main.removeCallbacks(effectTick)
+            effectInput = null
+            effectInFlight = false
+            val session = effects ?: return true
+            // Invalidate queued work immediately; wait briefly for the owner to detach.
+            // If a driver stalls, the close callback resumes only after actual release.
+            if (!session.stopAndWait()) return false
+            effects = null
+            dirty = true
+            return true
         }
 
         private fun loadPhoto(key: PhotoKey) {
@@ -237,11 +320,13 @@ class TuzionWallpaperService : WallpaperService() {
             pendingKey = key
             pending = decoder.submit {
                 val decoded = try {
-                    ImageDecoder.decodeBitmap(ImageDecoder.createSource(contentResolver, key.uri)) { d, info, _ ->
+                    val raw = ImageDecoder.decodeBitmap(ImageDecoder.createSource(contentResolver, key.uri)) { d, info, _ ->
                         val size = decodeSize(info.size.width, info.size.height, key.width, key.height)
                         d.setAllocator(ImageDecoder.ALLOCATOR_SOFTWARE)
                         d.setTargetSize(size.width, size.height)
+                        if (key.effects) d.setTargetColorSpace(ColorSpace.get(ColorSpace.Named.SRGB))
                     }
+                    if (key.effects) normalizeEffectPhoto(raw) else raw
                 } catch (failure: Exception) {
                     Log.w("TuzionWallpaper", "Photo decode failed: " + failure.javaClass.simpleName)
                     null
@@ -274,7 +359,7 @@ class TuzionWallpaperService : WallpaperService() {
         }
 
         private fun drawStatic(next: Selection) {
-            if (!canDraw() || player != null) return
+            if (!canDraw() || player != null || effects != null) return
             val output = canvasSurface ?: try {
                 // Own a separate Surface wrapper, never release the framework's holder Surface.
                 // Parcel flags=0 preserve the original; release() destroys this wrapper's HWUI
@@ -300,7 +385,7 @@ class TuzionWallpaperService : WallpaperService() {
                 return
             }
             try {
-                canvas.drawColor(0xff16283a.toInt())
+                canvas.drawColor(PHOTO_FALLBACK_COLOR)
                 val image = bitmap
                 if (image != null && canvas.width > 0 && canvas.height > 0) {
                     val crop = cover(image.width, image.height, canvas.width, canvas.height,
@@ -310,7 +395,7 @@ class TuzionWallpaperService : WallpaperService() {
                     canvas.drawBitmap(image, matrix, paint)
                 }
             } catch (_: RuntimeException) {
-                canvas.drawColor(0xff16283a.toInt())
+                canvas.drawColor(PHOTO_FALLBACK_COLOR)
             } finally {
                 try {
                     output.unlockCanvasAndPost(canvas)
@@ -422,6 +507,7 @@ class TuzionWallpaperService : WallpaperService() {
 
         private fun suspendRendering() {
             main.removeCallbacks(update)
+            stopEffects()
             cancelPhoto()
             stopVideo(remember = true)
             releaseCanvas()

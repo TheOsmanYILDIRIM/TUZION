@@ -41,6 +41,7 @@ import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import io.github.theosmanyildirim.tuzion.R
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.delay
 import kotlin.math.roundToInt
 
 private object StudioTokens {
@@ -65,7 +66,9 @@ private enum class Page(val title: Int) {
 private sealed interface Preview {
     data object Loading : Preview
     data object Missing : Preview
-    data class Ready(val bitmap: ImageBitmap) : Preview
+    data class Ready(val photo: Bitmap) : Preview {
+        val bitmap = photo.asImageBitmap()
+    }
 }
 
 @Composable
@@ -80,6 +83,7 @@ internal fun Studio(resumeRevision: Int, onThemeChanged: (Boolean) -> Unit) {
     var busy by remember { mutableStateOf(false) }
     var activeRevision by remember { mutableIntStateOf(0) }
     var importRevision by remember { mutableIntStateOf(0) }
+    var effectDirty by remember { mutableStateOf(false) }
     var pendingApplyUri by rememberSaveable { mutableStateOf<String?>(null) }
     val snack = remember { SnackbarHostState() }
     val scope = rememberCoroutineScope()
@@ -88,7 +92,24 @@ internal fun Studio(resumeRevision: Int, onThemeChanged: (Boolean) -> Unit) {
     val item = items.firstOrNull { it.uri == selected }
 
     fun notify(message: Int) { scope.launch { snack.showSnackbar(resources.getString(message)) } }
+    fun commitDraft() {
+        if (!effectDirty) return
+        items.firstOrNull { it.uri == selected }?.let { store.saveDraft(it, items) }
+        effectDirty = false
+    }
+    fun stageEffects(value: LocalItem) {
+        val n = value.normalized()
+        if (selected != n.uri) return
+        items = items.map { if (it.uri == n.uri) it.copy(effects = n.effects) else it }
+        effectDirty = true
+    }
+    // Slider movement updates the scene immediately. Persist on release, with a trailing
+    // debounce for accessibility actions or interrupted gestures.
+    LaunchedEffect(item?.effects, selected, effectDirty) {
+        if (effectDirty) { delay(350); commitDraft() }
+    }
     fun change(value: LocalItem) {
+        commitDraft()
         val n = value.normalized()
         items = if (items.any { it.uri == n.uri }) items.map { if (it.uri == n.uri) n else it } else items + n
         selected = n.uri
@@ -158,6 +179,7 @@ internal fun Studio(resumeRevision: Int, onThemeChanged: (Boolean) -> Unit) {
         }
     }
     val applyWallpaper: (LocalItem) -> Unit = { snapshot ->
+        commitDraft()
         scope.launch {
             busy = true
             try {
@@ -231,7 +253,7 @@ internal fun Studio(resumeRevision: Int, onThemeChanged: (Boolean) -> Unit) {
                                     verticalArrangement = Arrangement.spacedBy(StudioTokens.gap)) {
                                     Spacer(Modifier.height(8.dp))
                                     if (item != null) key(item.uri) {
-                                        Editor(item, resumeRevision, importRevision, store, active, busy, ::change)
+                                        Editor(item, resumeRevision, importRevision, store, active, busy, ::change, ::stageEffects, ::commitDraft)
                                     } else EmptyLibrary()
                                     Spacer(Modifier.height(StudioTokens.gap))
                                 }
@@ -251,7 +273,7 @@ internal fun Studio(resumeRevision: Int, onThemeChanged: (Boolean) -> Unit) {
                                         }
                                     }
                                     key(item.uri) {
-                                        Editor(item, resumeRevision, importRevision, store, active, busy, ::change)
+                                        Editor(item, resumeRevision, importRevision, store, active, busy, ::change, ::stageEffects, ::commitDraft)
                                     }
                                 }
                                 LibraryItems(items, selected, busy, ::change)
@@ -357,7 +379,8 @@ private fun LibraryItems(items: List<LocalItem>, selected: String?, busy: Boolea
 
 @Composable
 private fun Editor(item: LocalItem, resumeRevision: Int, importRevision: Int, store: SelectionStore,
-                   active: Boolean, busy: Boolean, onChange: (LocalItem) -> Unit) {
+                   active: Boolean, busy: Boolean, onChange: (LocalItem) -> Unit,
+                   onEffectEdit: (LocalItem) -> Unit, onEffectCommit: () -> Unit) {
     var scrub by rememberSaveable { mutableFloatStateOf(0f) }
     var landscape by rememberSaveable { mutableStateOf(false) }
     var testing by rememberSaveable { mutableStateOf(false) }
@@ -369,7 +392,7 @@ private fun Editor(item: LocalItem, resumeRevision: Int, importRevision: Int, st
     val preview by produceState<Preview>(Preview.Loading, item.uri, item.kind, resumeRevision, importRevision) {
         value = Preview.Loading
         val bitmap: Bitmap? = store.preview(item)
-        value = if (bitmap == null) Preview.Missing else Preview.Ready(bitmap.asImageBitmap())
+        value = if (bitmap == null) Preview.Missing else Preview.Ready(bitmap)
     }
     val ready = preview as? Preview.Ready
     val horizontal = ready?.bitmap?.let { it.width.toFloat() / it.height > aspect + .001f } == true
@@ -471,6 +494,10 @@ private fun Editor(item: LocalItem, resumeRevision: Int, importRevision: Int, st
                 Text(stringResource(R.string.fps_hint), style = MaterialTheme.typography.bodySmall)
             }
         }
+    }
+    if (item.kind == "photo") {
+        PhotoEffectsEditor(item, ready?.photo, aspect, if (testing) scrub else 0f, busy,
+            { effects -> onEffectEdit(item.copy(effects = effects)) }, onEffectCommit)
     }
 }
 
