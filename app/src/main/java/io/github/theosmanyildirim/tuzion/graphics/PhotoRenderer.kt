@@ -209,11 +209,21 @@ class PhotoRenderer(private val assets: AssetManager) : AutoCloseable {
                 bitmap.getPixels(it, 0, bitmap.width, 0, 0, bitmap.width, bitmap.height)
             }
         }
-        val motionNonempty = motionMask?.let { readMask(it).any { pixel -> ((pixel ushr 16) and 255) != 0 } } == true
+        val motionPixels = motionMask?.let { readMask(it) }
+        val packedMotion = if (motionMask != null && motionPixels != null &&
+            motionPixels.any { pixel -> ((pixel ushr 16) and 255) != 0 })
+            packedMotionMask(motionMask.width, motionMask.height, motionPixels) else null
+        val motionNonempty = packedMotion?.any { pixel -> ((pixel ushr 8) and 255) != 0 } == true
         val weights = emitterMask?.let { EmitterWeights(it.width, it.height, readMask(it)) }
         return gpu {
             makeCurrent()
-            val nextMotion = if (motionNonempty && motionMask != null) texture(motionMask) else 0
+            val nextMotion = if (motionNonempty && motionMask != null && packedMotion != null) {
+                val derived = Bitmap.createBitmap(packedMotion, motionMask.width, motionMask.height, Bitmap.Config.ARGB_8888)
+                try {
+                    derived.setHasAlpha(false)
+                    texture(derived)
+                } finally { derived.recycle() }
+            } else 0
             deleteTexture(regionalMaskTexture)
             regionalMaskTexture = nextMotion
             motionMaskNonempty = motionNonempty

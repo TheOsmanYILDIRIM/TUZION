@@ -102,6 +102,23 @@ class RegionalSceneTest {
         assertEquals(.75f, sourceToViewport(origin.first, origin.second, right).second, 0f)
     }
 
+    @Test fun packedMaskPreservesRedAndSoftensHardPins() {
+        val width = 128
+        val pixels = IntArray(width * width) { i -> gray(if (i % width == 64) 0 else 200) }
+        val packed = packedMotionMask(width, width, pixels)
+        fun red(x: Int, y: Int) = (packed[y * width + x] ushr 16) and 255
+        fun green(x: Int, y: Int) = (packed[y * width + x] ushr 8) and 255
+        assertEquals(0, red(64, 60))
+        assertEquals(0, green(64, 60))
+        assertEquals(200, red(63, 60))
+        assertEquals(0, green(63, 60))
+        assertTrue(green(59, 60) > green(62, 60))
+        assertEquals(green(59, 60), green(69, 60))
+        assertEquals(0, green(0, 60))
+        assertEquals(255, green(30, 60))
+        assertTrue(packedMotionMask(3, 3, IntArray(9) { gray(0) }).all { it == gray(0) })
+    }
+
     @Test fun phaseWrapAndMinimumLifetime() {
         val emitter = RegionalEmitter(lifetimeSeconds = .25f)
         assertEquals(250_000_000L, emitter.periodNanos)

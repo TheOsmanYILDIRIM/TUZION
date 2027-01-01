@@ -52,10 +52,14 @@ bool pathPainted(vec2 origin, vec2 target) {
 void main() {
     vec2 uv = uCrop.xy + vUv * uCrop.zw;
     if (uRegionalWind.z > 0.0) {
-        float weight = texture(uRegionalMask, uv).r;
+        vec2 mask = texture(uRegionalMask, uv).rg;
+        float weight = mask.r;
         if (weight > 0.0) {
             vec2 dir = uRegionalWind.xy / max(1.0, length(uRegionalWind.xy));
-            vec2 delta = dir * (weight * uRegionalWind.z * sin(TAU * (uRegionalWind.w + uv.y)));
+            float safeDistance = mask.g * 0.064;
+            float safeAmplitude = min(safeDistance * 0.4, uRegionalWind.z *
+                smoothstep(0.0, 3.0 * uRegionalWind.z, safeDistance));
+            vec2 delta = dir * (weight * safeAmplitude * sin(TAU * (uRegionalWind.w + uv.y)));
             vec2 candidate = uv + delta;
             // Do not sample across the source edge or an unpainted/pinned boundary.
             if (all(greaterThanEqual(candidate, vec2(0.0))) && all(lessThanEqual(candidate, vec2(1.0)))) {

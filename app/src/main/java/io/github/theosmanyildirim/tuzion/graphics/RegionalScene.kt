@@ -94,3 +94,48 @@ internal class EmitterWeights(val width: Int, val height: Int, pixels: IntArray)
 
 internal fun sourceToViewport(x: Float, y: Float, crop: CropRect): Pair<Float, Float> =
     (x - crop.x) / crop.width to (y - crop.y) / crop.height
+
+/** Build the one-time GPU motion mask: red original weight, green conservative
+ * normalized distance to an unpainted pixel or image edge (0..0.064 UV).
+ * Two-pass Chebyshev metric is a lower bound on Euclidean distance after scaling
+ * by the largest side. A 1.5-texel margin allows for bilinear sampling.
+ * Prevents abrupt high-amplitude folds next to hard pins. No per-frame CPU work.
+ */
+internal fun packedMotionMask(width: Int, height: Int, pixels: IntArray): IntArray {
+    require(width in 1..1024 && height in 1..1024 && pixels.size == width * height)
+    val distance = IntArray(pixels.size)
+    for (y in 0 until height) for (x in 0 until width) {
+        val i = y * width + x
+        distance[i] = if (((pixels[i] ushr 16) and 255) == 0) 0
+            else minOf(x + 1, width - x, y + 1, height - y)
+    }
+    for (y in 0 until height) for (x in 0 until width) {
+        val i = y * width + x
+        var d = distance[i]
+        if (x > 0) d = minOf(d, distance[i - 1] + 1)
+        if (y > 0) {
+            d = minOf(d, distance[i - width] + 1)
+            if (x > 0) d = minOf(d, distance[i - width - 1] + 1)
+            if (x + 1 < width) d = minOf(d, distance[i - width + 1] + 1)
+        }
+        distance[i] = d
+    }
+    for (y in height - 1 downTo 0) for (x in width - 1 downTo 0) {
+        val i = y * width + x
+        var d = distance[i]
+        if (x + 1 < width) d = minOf(d, distance[i + 1] + 1)
+        if (y + 1 < height) {
+            d = minOf(d, distance[i + width] + 1)
+            if (x > 0) d = minOf(d, distance[i + width - 1] + 1)
+            if (x + 1 < width) d = minOf(d, distance[i + width + 1] + 1)
+        }
+        distance[i] = d
+    }
+    val maxSide = maxOf(width, height)
+    return IntArray(pixels.size) { i ->
+        val red = (pixels[i] ushr 16) and 255
+        val green = (((distance[i] - 1.5f).coerceAtLeast(0f) / maxSide / .064f) * 255f)
+            .toInt().coerceIn(0, 255)
+        0xff000000.toInt() or (red shl 16) or (green shl 8)
+    }
+}
