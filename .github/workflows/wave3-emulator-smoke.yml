@@ -30,7 +30,14 @@ jobs:
           curl --fail --show-error --silent --location --retry 2 https://dl.google.com/android/repository/commandlinetools-linux-15859902_latest.zip -o "$tmp/tools.zip"
           echo "4e4c464f145a7512b57d088ac6c278c03c9eea610886b35a5e0804e74eedf583  $tmp/tools.zip" | sha256sum --check --strict
           unzip -q "$tmp/tools.zip" -d "$tmp"
-          tool="$tmp/cmdline-tools/bin/sdkmanager"
+          # avdmanager discovers SDK packages relative to its own installation.
+          tools_dir="$sdk/cmdline-tools/tuzion-verified"
+          mkdir -p "$sdk/cmdline-tools"
+          test ! -e "$tools_dir"
+          mv "$tmp/cmdline-tools" "$tools_dir"
+          tool="$tools_dir/bin/sdkmanager"
+          echo "ANDROID_SDK_ROOT=$sdk" >> "$GITHUB_ENV"
+          echo "ANDROID_AVD_HOME=$HOME/.android/avd" >> "$GITHUB_ENV"
           "$tool" --sdk_root="$sdk" --version
           "$tool" --sdk_root="$sdk" --list > "$tmp/packages.txt"
           grep -E 'platforms;android-(36|37)|build-tools;36.0.0' "$tmp/packages.txt" || true
@@ -45,13 +52,23 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
+          mkdir -p smoke-output
+          printf 'commit=%s\nrun=%s\n' "$GITHUB_SHA" "$GITHUB_RUN_ID" > smoke-output/provenance.txt
           test -c /dev/kvm
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
           sudo udevadm control --reload-rules
           sudo udevadm trigger --name-match=kvm
           test -r /dev/kvm && test -w /dev/kvm
-          sdkmanager --sdk_root="$ANDROID_HOME" "platform-tools" "emulator" "system-images;android-35;google_apis;x86_64"
-          echo no | avdmanager create avd --force --name tuzion-review --package "system-images;android-35;google_apis;x86_64" --device pixel_6
+          tools_dir="$ANDROID_HOME/cmdline-tools/tuzion-verified/bin"
+          image="system-images;android-35;google_apis;x86_64"
+          "$tools_dir/sdkmanager" --sdk_root="$ANDROID_HOME" "platform-tools" "emulator" "$image"
+          test -f "$ANDROID_HOME/system-images/android-35/google_apis/x86_64/package.xml"
+          "$tools_dir/sdkmanager" --sdk_root="$ANDROID_HOME" --list_installed | tee smoke-output/sdk-packages.txt
+          "$tools_dir/avdmanager" list device > smoke-output/avd-devices.txt
+          mkdir -p "$ANDROID_AVD_HOME"
+          echo no | "$tools_dir/avdmanager" create avd --force --name tuzion-review --package "$image" --device pixel_6 2>&1 | tee smoke-output/avd-create.txt
+          "$tools_dir/avdmanager" list avd | tee smoke-output/avds.txt
+          test -f "$ANDROID_AVD_HOME/tuzion-review.avd/config.ini"
       - name: Start emulator and capture actual app and wallpaper preview
         shell: bash
         run: |
