@@ -61,8 +61,8 @@
     <string name="add_media">+ Ekle</string>
     <string name="apply_wallpaper">Duvar kâğıdı yap</string>
     <string name="apply_not_confirmed">Kurulum onaylanmadı. Etkin duvar kâğıdınız değiştirilmedi.</string>
-    <string name="left_page">Sol sayfa</string>
-    <string name="right_page">Sağ sayfa</string>
+    <string name="left_page">Başlangıç</string>
+    <string name="right_page">Bitiş</string>
     <string name="full_scroll">Tam kaydırma</string>
     <string name="test_scroll">Kaydırmayı dene</string>
     <string name="edit_framing">Kadrajı düzenle</string>
