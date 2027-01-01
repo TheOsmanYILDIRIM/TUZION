@@ -28,10 +28,10 @@ class PhotoEffectsTest {
             dustOpacity = Float.NaN).normalized())
     }
 
-    @Test fun codecRoundTripPreservesTypedValuesAndAllNineKeys() {
-        val fx = PhotoEffects(.75f, 1.5f, .3f, .012f, 7f, 80, .7f, 6f, Int.MIN_VALUE)
+    @Test fun codecRoundTripPreservesTypedValuesAndAllThirteenKeys() {
+        val fx = PhotoEffects(.75f, 1.5f, .3f, .012f, 7f, 80, .7f, 6f, Int.MIN_VALUE, 1.2f, -.4f, .3f, -.2f)
         val jsonNumbers = fx.values().mapValues { (_, n) -> if (n is Float) n.toDouble() else n }
-        assertEquals(9, jsonNumbers.size)
+        assertEquals(13, jsonNumbers.size)
         assertEquals(fx, PhotoEffects.read { jsonNumbers[it] })
         val prefs = fx.values("draft_")
         assertTrue(prefs["draft_fx_dust_seed"] is Int)
@@ -42,7 +42,7 @@ class PhotoEffectsTest {
 
     @Test fun draftWritesAndCancellationCannotChangeActiveEffectKeys() {
         val active = PhotoEffects(exposure = -.8f, dustCount = 23)
-        val draft = PhotoEffects(vignette = .4f, windAmplitude = .015f)
+        val draft = PhotoEffects(vignette = .4f, windAmplitude = .015f, contrast = 1.4f, temperature = -.3f, shadows = .2f, highlights = -.5f)
         val prefs = active.values("active_").toMutableMap()
         prefs.putAll(draft.values("draft_"))
         // Cancellation performs no active commit. The production codec writes only its prefix.
@@ -67,6 +67,20 @@ class PhotoEffectsTest {
         assertEquals(PhotoEffects(), video.effects)
         assertEquals(normalized.start, video.start, 0f)
         assertEquals(normalized.end, video.end, 0f)
+    }
+
+    @Test fun extendedColorsClampAndResetWithoutLosingLegacy() {
+        val raw = PhotoEffects(contrast = 9f, temperature = Float.NaN, shadows = -9f,
+            highlights = .7f, exposure = 1f, dustCount = 5)
+        val n = raw.normalized()
+        assertEquals(2f, n.contrast, 0f)
+        assertEquals(0f, n.temperature, 0f)
+        assertEquals(-1f, n.shadows, 0f)
+        assertEquals(.7f, n.highlights, 0f)
+        assertEquals(PhotoEffects(dustCount = 5), n.resetColor())
+        assertEquals(n.copy(dustCount = 0), n.resetLegacy())
+        assertTrue(n.legacyPresent)
+        assertFalse(PhotoEffects(contrast = 1.3f).legacyPresent)
     }
 
     @Test fun sceneUsesTypedCropAndOnlyEnablesOptInEffects() {

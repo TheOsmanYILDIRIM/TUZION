@@ -98,4 +98,24 @@
     <string name="fx_reset">Reset effects</string>
     <string name="fx_unprocessed_preview">Unprocessed preview</string>
     <string name="fx_live_preview">Live effect preview</string>
+    <string name="editor_back">Back</string>
+    <string name="editor_source_fit">Full image</string>
+    <string name="editor_wallpaper_crop">Wallpaper crop</string>
+    <string name="editor_motion">Motion</string>
+    <string name="editor_particles">Particles</string>
+    <string name="editor_legacy">Legacy</string>
+    <string name="editor_tools_close">Hide tools</string>
+    <string name="editor_fit_hint">White: start · gold: end. Drag a handle; pinch to zoom.</string>
+    <string name="editor_zoom_reset">Reset zoom</string>
+    <string name="editor_region_unavailable">Regional editing is not connected yet. Original photo shown.</string>
+    <string name="editor_color_pending">Contrast, temperature, shadows and highlights are saved-compatible but unavailable until the new renderer is connected.</string>
+    <string name="editor_color_reset">Reset color</string>
+    <string name="fx_contrast">Contrast</string>
+    <string name="fx_temperature">Temperature</string>
+    <string name="fx_shadows">Shadows</string>
+    <string name="fx_highlights">Highlights</string>
+    <string name="editor_legacy_hint">Legacy whole-photo ripple and dust from earlier saves. These are not regional masks or emitters.</string>
+    <string name="editor_legacy_reset">Reset legacy effects</string>
+    <string name="editor_source_original">Original source framing</string>
+    <string name="editor_color_preview">Photo color preview</string>
 </resources>

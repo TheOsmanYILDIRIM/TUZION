@@ -14,6 +14,10 @@ internal data class PhotoEffects(
     val dustOpacity: Float = .25f,
     val dustRadius: Float = 3f,
     val dustSeed: Int = 0,
+    val contrast: Float = 1f,
+    val temperature: Float = 0f,
+    val shadows: Float = 0f,
+    val highlights: Float = 0f,
 ) {
     fun normalized() = copy(
         exposure = finite(exposure, -2f, 2f, 0f),
@@ -24,7 +28,19 @@ internal data class PhotoEffects(
         dustCount = dustCount.coerceIn(0, 256),
         dustOpacity = finite(dustOpacity, 0f, 1f, .25f),
         dustRadius = finite(dustRadius, 1f, 12f, 3f),
+        contrast = finite(contrast, 0f, 2f, 1f),
+        temperature = finite(temperature, -1f, 1f, 0f),
+        shadows = finite(shadows, -1f, 1f, 0f),
+        highlights = finite(highlights, -1f, 1f, 0f),
     )
+
+    // New grading fields are persisted now; coordinator binds them to the extended shader API.
+    val legacyPresent: Boolean get() = windAmplitude != 0f || windPeriod != 4f || dustCount != 0 ||
+        dustOpacity != .25f || dustRadius != 3f || dustSeed != 0
+    fun resetColor() = copy(exposure = 0f, saturation = 1f, vignette = 0f,
+        contrast = 1f, temperature = 0f, shadows = 0f, highlights = 0f)
+    fun resetLegacy() = copy(windAmplitude = 0f, windPeriod = 4f, dustCount = 0,
+        dustOpacity = .25f, dustRadius = 3f, dustSeed = 0)
 
     fun scene(crop: PhotoCrop): PhotoScene = normalized().let {
         PhotoScene(crop = crop, exposure = it.exposure, saturation = it.saturation,
@@ -45,6 +61,10 @@ internal data class PhotoEffects(
             prefix + "fx_dust_opacity" to it.dustOpacity,
             prefix + "fx_dust_radius" to it.dustRadius,
             prefix + "fx_dust_seed" to it.dustSeed,
+            prefix + "fx_contrast" to it.contrast,
+            prefix + "fx_temperature" to it.temperature,
+            prefix + "fx_shadows" to it.shadows,
+            prefix + "fx_highlights" to it.highlights,
         )
     }
 
@@ -72,6 +92,10 @@ internal data class PhotoEffects(
                 f("fx_dust_opacity", 0f, 1f, .25f),
                 f("fx_dust_radius", 1f, 12f, 3f),
                 integer("fx_dust_seed", Int.MIN_VALUE, Int.MAX_VALUE, 0),
+                f("fx_contrast", 0f, 2f, 1f),
+                f("fx_temperature", -1f, 1f, 0f),
+                f("fx_shadows", -1f, 1f, 0f),
+                f("fx_highlights", -1f, 1f, 0f),
             )
         }
     }
