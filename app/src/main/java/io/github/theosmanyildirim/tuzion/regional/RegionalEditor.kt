@@ -24,6 +24,7 @@ import androidx.compose.ui.graphics.drawscope.withTransform
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.IntSize
@@ -194,7 +195,7 @@ private fun RegionalWorkspace(photo: Bitmap, project: RegionProject, onChange: (
                                 }
                                 event.changes.forEach { it.consume() }
                             } while (event.changes.any { it.pressed })
-                            if (!multiple && !cancelled && !overflowed && accepted && target != null) {
+                            if (!multiple && !cancelled && !overflowed && accepted) {
                                 stroke(target,path,style,sampleColor)
                             } else if (overflowed && !multiple) error = true
                         } finally { cursor = null }
@@ -356,7 +357,7 @@ private fun RegionSlider(label: Int,value: Float,range: ClosedFloatingPointRange
                          onChange: (Float)->Unit) {
     Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.SpaceBetween) {
         Text(stringResource(label),style=MaterialTheme.typography.labelSmall)
-        Text(java.lang.String.format(java.util.Locale.getDefault(),"%.3f",value),style=MaterialTheme.typography.labelSmall)
+        Text(java.lang.String.format(LocalConfiguration.current.locales[0],"%.3f",value),style=MaterialTheme.typography.labelSmall)
     }
     Slider(value,onChange,valueRange=range,enabled=enabled)
 }
