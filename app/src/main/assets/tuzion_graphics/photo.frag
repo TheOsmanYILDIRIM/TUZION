@@ -96,8 +96,11 @@ vec2 kindDelta(vec4 wind, int kind, vec4 shape, vec2 uv, float safeAmplitude, fl
         float radius = length(relative);
         // Smooth finite center; no singular normalization or undefined atan.
         float wave = sin(TAU * (shape.z * radius - wind.w));
+        // Limit the radial derivative at high frequency, rather than fold the source.
+        // The center envelope has derivative <= 1.5 / 0.06 in short-side units.
+        float rippleAmplitude = min(wind.z, 0.75 / (TAU * shape.z + 1.5 / 0.06));
         raw = (relative / max(radius, 0.000001)) / scale *
-            (wind.z * wave * smoothstep(0.0, 0.035, radius));
+            (rippleAmplitude * wave * smoothstep(0.0, 0.06, radius));
     }
     float magnitude = length(raw);
     return raw * (weight * min(1.0, safeAmplitude / max(magnitude, 0.000001)));
