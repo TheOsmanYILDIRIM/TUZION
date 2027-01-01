@@ -10,6 +10,8 @@ import android.opengl.EGLSurface
 import android.opengl.GLES30 as GL
 import android.opengl.GLUtils
 import android.view.Surface
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
 
 /** Expected surface/context failures invalidate the active generation. */
 class RendererFailure(message: String) : IllegalStateException(message)
@@ -66,6 +68,9 @@ class PhotoRenderer(private val assets: AssetManager) : AutoCloseable {
     private var photoProgram: Program? = null
     private var dustProgram: Program? = null
     private var vao = 0
+    private var dustVao = 0
+    private var dustVbo = 0
+    private var uploadedDustSeed: Int? = null
     private var photoTexture = 0
     private var maskTexture = 0
     private var photoWidth = 0
@@ -125,7 +130,7 @@ class PhotoRenderer(private val assets: AssetManager) : AutoCloseable {
             GL.glBindVertexArray(vao)
             photoProgram = program("photo", listOf("uPhoto", "uMask", "uCrop", "uTexel", "uWind",
                 "uPhase", "uExposure", "uSaturation", "uVignette"))
-            dustProgram = program("dust", listOf("uSeed", "uPhase", "uViewport", "uRadius", "uOpacity"))
+            dustProgram = program("dust", listOf("uPhase", "uViewport", "uRadius", "uOpacity"))
             GL.glDisable(GL.GL_DEPTH_TEST)
             GL.glDisable(GL.GL_CULL_FACE)
             GL.glDisable(GL.GL_SCISSOR_TEST)
@@ -226,14 +231,15 @@ class PhotoRenderer(private val assets: AssetManager) : AutoCloseable {
             if (scene.dustActive) {
                 val d = checkNotNull(dustProgram)
                 GL.glUseProgram(d.handle)
-                GL.glUniform1ui(d["uSeed"], scene.dustSeed)
+                prepareDustGeometry(scene.dustSeed)
+                GL.glBindVertexArray(dustVao)
                 GL.glUniform1f(d["uPhase"], loopPhase(monotonicNanos, 8_000_000_000L))
                 GL.glUniform2f(d["uViewport"], width.toFloat(), height.toFloat())
                 GL.glUniform1f(d["uRadius"], scene.dustRadius)
                 GL.glUniform1f(d["uOpacity"], scene.dustOpacity)
                 GL.glEnable(GL.GL_BLEND)
                 GL.glBlendFunc(GL.GL_ONE, GL.GL_ONE_MINUS_SRC_ALPHA)
-                // One batched draw; stable particle index and six vertices per quad.
+                // One batched draw from immutable per-seed vertex data.
                 GL.glDrawArrays(GL.GL_TRIANGLES, 0, scene.dustCount * 6)
                 GL.glDisable(GL.GL_BLEND)
             }
@@ -255,6 +261,44 @@ class PhotoRenderer(private val assets: AssetManager) : AutoCloseable {
         if (closed) return
         releaseAttachment()
         closed = true
+    }
+
+    /** 256 quads, six vertices each, 36 KiB; uploaded once per seed/context.
+     * No CPU particle motion, per-frame allocations, or per-frame buffer updates.
+     */
+    private fun prepareDustGeometry(seed: Int) {
+        if (uploadedDustSeed == seed) return
+        if (dustVao == 0) {
+            GL.glGenVertexArrays(1, query, 0)
+            dustVao = query[0]
+            GL.glGenBuffers(1, query, 0)
+            dustVbo = query[0]
+            if (dustVao == 0 || dustVbo == 0) throw RendererFailure("Dust buffer allocation failed")
+        }
+        val bytes = ByteBuffer.allocateDirect(256 * 6 * 6 * 4).order(ByteOrder.nativeOrder())
+        val vertices = bytes.asFloatBuffer()
+        for (i in 0 until 256) {
+            val x = dustUnit(seed, i, 0)
+            val phase = dustUnit(seed, i, 1)
+            val drift = dustUnit(seed, i, 2)
+            val radius = dustUnit(seed, i, 3)
+            for (corner in 0 until 6) {
+                vertices.put(x).put(phase).put(drift).put(radius)
+                vertices.put(if (corner == 1 || corner == 3 || corner == 5) 1f else -1f)
+                vertices.put(if (corner == 2 || corner == 4 || corner == 5) 1f else -1f)
+            }
+        }
+        vertices.flip()
+        GL.glBindVertexArray(dustVao)
+        GL.glBindBuffer(GL.GL_ARRAY_BUFFER, dustVbo)
+        GL.glBufferData(GL.GL_ARRAY_BUFFER, bytes.capacity(), vertices, GL.GL_STATIC_DRAW)
+        GL.glEnableVertexAttribArray(0)
+        GL.glVertexAttribPointer(0, 4, GL.GL_FLOAT, false, 24, 0)
+        GL.glEnableVertexAttribArray(1)
+        GL.glVertexAttribPointer(1, 2, GL.GL_FLOAT, false, 24, 16)
+        GL.glBindBuffer(GL.GL_ARRAY_BUFFER, 0)
+        checkGl("dust geometry upload")
+        uploadedDustSeed = seed
     }
 
     private fun validateBitmap(bitmap: Bitmap) {
@@ -376,6 +420,9 @@ class PhotoRenderer(private val assets: AssetManager) : AutoCloseable {
         context = EGL14.EGL_NO_CONTEXT
         window = EGL14.EGL_NO_SURFACE
         vao = 0
+        dustVao = 0
+        dustVbo = 0
+        uploadedDustSeed = null
         photoProgram = null
         dustProgram = null
         photoTexture = 0
