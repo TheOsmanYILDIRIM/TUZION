@@ -57,11 +57,14 @@ fun paintMask(mask: RegionMask, points: List<UV?>, brush: RegionBrush): RegionMa
     val radius = max(.75f, brush.radius * min(w,h))
     // Maximum coverage of one stroke, not accumulation per sampled event.
     val coverage = ByteArray(w*h)
+    var pixelBudget = 48_000_000L
     fun stamp(x: Float, y: Float) {
         val x0 = floor(x-radius-.5f).toInt().coerceAtLeast(0)
         val x1 = ceil(x+radius+.5f).toInt().coerceAtMost(w-1)
         val y0 = floor(y-radius-.5f).toInt().coerceAtLeast(0)
         val y1 = ceil(y+radius+.5f).toInt().coerceAtMost(h-1)
+        pixelBudget -= (x1-x0+1).toLong()*(y1-y0+1)
+        require(pixelBudget >= 0) { "Stroke exceeds pixel budget" }
         for (iy in y0..y1) for (ix in x0..x1) {
             val d = hypot(ix+.5f-x, iy+.5f-y)
             if (d >= radius) continue

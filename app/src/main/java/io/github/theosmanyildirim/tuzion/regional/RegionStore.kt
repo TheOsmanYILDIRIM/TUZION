@@ -25,7 +25,7 @@ private fun sha256(bytes: ByteArray): String =
  * remains valid. Hard quota rejects further writes rather than deleting a potentially active asset.
  */
 class RegionStore(privateFiles: File, private val quotaBytes: Long = 128L * 1024 * 1024) {
-    private val root = File(privateFiles,"tuzion_regions_v1")
+    private val root = File(privateFiles.canonicalFile,"tuzion_regions_v1")
     init { require(quotaBytes in 1..128L*1024*1024) }
     companion object { private val lock = Any(); private const val MANIFEST_MAX = 65536; private const val MAX_FILES = 4096 }
 
@@ -40,7 +40,7 @@ class RegionStore(privateFiles: File, private val quotaBytes: Long = 128L * 1024
     private fun safe(file: File): File {
         val base = root.canonicalFile
         val resolved = file.canonicalFile
-        require(resolved.path.startsWith(base.path + File.separator) &&
+        require(base == root.absoluteFile && resolved.path.startsWith(base.path + File.separator) &&
             resolved == file.absoluteFile) { "Unexpected storage path" }
         return resolved
     }
@@ -59,8 +59,10 @@ class RegionStore(privateFiles: File, private val quotaBytes: Long = 128L * 1024
         if (root.exists()) for (f in root.walkTopDown().maxDepth(2)) {
             if (f == root) continue
             safe(f)
+            count++
+            require(count < MAX_FILES)
             if (f.isFile) {
-                count++; bytes += f.length()
+                bytes += f.length()
                 require(count < MAX_FILES && bytes <= quotaBytes)
             }
         }
@@ -150,7 +152,7 @@ class RegionStore(privateFiles: File, private val quotaBytes: Long = 128L * 1024
         val entries = d.listFiles() ?: return@synchronized emptyList()
         require(entries.size <= MAX_FILES)
         entries.filter { it.name.startsWith("snapshot-") && it.name.endsWith(".bin") }
-            .sortedByDescending { it.lastModified() }.mapNotNull {
+            .sortedByDescending { it.lastModified() }.take(64).mapNotNull {
                 val id = it.name.removePrefix("snapshot-").removeSuffix(".bin")
                 if (!validId(id)) null else RegionSnapshotRef(k,id).takeIf { ref ->
                     runCatching { load(sourceId,ref) }.isSuccess
