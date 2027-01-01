@@ -66,24 +66,27 @@ internal fun PhotoEffectsEditor(fx: PhotoEffects, enabled: Boolean,
         }
     }
     ColorParameter.entries.forEach { parameter ->
+        if (parameter == ColorParameter.CONTRAST) Text(stringResource(R.string.editor_color_pending),
+            style = MaterialTheme.typography.bodySmall)
         val value = parameter.value(fx)
         val display = if (parameter == ColorParameter.EXPOSURE) stringResource(R.string.fx_ev_value, value)
             else stringResource(R.string.fx_decimal_value, value)
         EffectSlider(parameter.label, display, value, parameter.range, enabled && parameter.connected,
             { onEdit(parameter.edit(fx, it)) }, onCommit)
     }
-    Text(stringResource(R.string.editor_color_pending), style = MaterialTheme.typography.bodySmall)
 }
 
 @Composable
 internal fun LegacyEffectsPanel(fx: PhotoEffects, enabled: Boolean,
     onEdit: (PhotoEffects) -> Unit, onCommit: () -> Unit) {
     Text(stringResource(R.string.editor_legacy_hint), style = MaterialTheme.typography.bodySmall)
-    if (fx.legacyPresent) {
+    if (fx.legacyWindPresent) {
         EffectSlider(R.string.fx_wind_amplitude, stringResource(R.string.fx_amplitude_value, fx.windAmplitude * 100f),
             fx.windAmplitude, 0f..0.02f, enabled, { onEdit(fx.copy(windAmplitude = it)) }, onCommit)
         EffectSlider(R.string.fx_wind_period, stringResource(R.string.fx_seconds_value, fx.windPeriod),
             fx.windPeriod, 1f..16f, enabled, { onEdit(fx.copy(windPeriod = it)) }, onCommit)
+    }
+    if (fx.legacyDustPresent) {
         EffectSlider(R.string.fx_dust_count, stringResource(R.string.fx_integer_value, fx.dustCount),
             fx.dustCount.toFloat(), 0f..256f, enabled, { onEdit(fx.copy(dustCount = it.roundToInt())) }, onCommit)
         EffectSlider(R.string.fx_dust_opacity, stringResource(R.string.fx_decimal_value, fx.dustOpacity),
@@ -95,6 +98,8 @@ internal fun LegacyEffectsPanel(fx: PhotoEffects, enabled: Boolean,
             onEdit(fx.copy(dustSeed = if (fx.dustSeed == Int.MAX_VALUE) Int.MIN_VALUE else fx.dustSeed + 1))
             onCommit()
         }) { Text(stringResource(R.string.fx_next_seed)) }
+    }
+    if (fx.legacyPresent) {
         TextButton(enabled = enabled, onClick = { onEdit(fx.resetLegacy()); onCommit() }) {
             Text(stringResource(R.string.editor_legacy_reset))
         }

@@ -191,6 +191,8 @@ internal fun Studio(resumeRevision: Int, onThemeChanged: (Boolean) -> Unit) {
     }
     val editing = page == Page.LIBRARY && editorOpen && item != null
     fun closeEditor() { commitDraft(); editorOpen = false }
+    val flushDraft by rememberUpdatedState<() -> Unit>({ commitDraft() })
+    DisposableEffect(store) { onDispose { flushDraft() } }
     BackHandler(enabled = editing) { if (!busy && pendingApplyUri == null) closeEditor() }
     MaterialTheme(colorScheme = if (dark) StudioTokens.dark else StudioTokens.light) {
         Scaffold(

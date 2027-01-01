@@ -54,8 +54,11 @@ internal fun FullPhotoEditor(item: LocalItem, resumeRevision: Int, importRevisio
     val ratio = minOf(config.screenWidthDp, config.screenHeightDp).toFloat() /
         maxOf(config.screenWidthDp, config.screenHeightDp).coerceAtLeast(1)
     val aspect = if (landscape) 1f / ratio.coerceAtLeast(.3f) else ratio.coerceAtLeast(.3f)
+    var loading by remember(item.uri, item.kind, resumeRevision, importRevision) { mutableStateOf(true) }
     val photo by produceState<Bitmap?>(null, item.uri, item.kind, resumeRevision, importRevision) {
+        value = null
         value = store.preview(item)
+        loading = false
     }
     val region = item.kind == "photo" && (tool == EditorTool.MOTION || tool == EditorTool.PARTICLES)
     val fit = !cropMode || region
@@ -96,7 +99,8 @@ internal fun FullPhotoEditor(item: LocalItem, resumeRevision: Int, importRevisio
                             modifier = Modifier.weight(1f).fillMaxWidth())
                     } else {
                         Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
-                            Text(stringResource(R.string.preview_missing), modifier = Modifier.padding(16.dp))
+                            if (loading) CircularProgressIndicator()
+                            else Text(stringResource(R.string.preview_missing), modifier = Modifier.padding(16.dp))
                         }
                     }
                     if (item.kind == "video") Text(stringResource(R.string.video_crop_later),
@@ -194,6 +198,7 @@ private fun PhotoWorkspace(photo: Bitmap, item: LocalItem, aspect: Float, fit: B
     val image = remember(photo) { photo.asImageBitmap() }
     val sourceLabel = stringResource(if (fit) R.string.editor_source_original else R.string.crop_preview_description)
     BoxWithConstraints(modifier.clipToBounds().background(Color(0xff16283a)), contentAlignment = Alignment.Center) {
+        if (maxWidth <= 0.dp || maxHeight <= 0.dp) return@BoxWithConstraints
         val outerWidth = maxWidth
         val outerHeight = maxHeight
         val desired = if (fit) photo.width.toFloat() / photo.height else aspect
@@ -228,6 +233,7 @@ private fun PhotoWorkspace(photo: Bitmap, item: LocalItem, aspect: Float, fit: B
                 if (!enabled) return@pointerInput
                 awaitEachGesture {
                     val down = awaitFirstDown(requireUnconsumed = false)
+                    if (size.width <= 0 || size.height <= 0) return@awaitEachGesture
                     val initial = latest
                     val view = fitViewport(photo.width.toFloat(), photo.height.toFloat(), size.width.toFloat(), size.height.toFloat(), zoom, pan.x, pan.y)
                     val left = frameOutline(photo.width, photo.height, aspect, view, initial.start, initial.y)
@@ -264,7 +270,7 @@ private fun PhotoWorkspace(photo: Bitmap, item: LocalItem, aspect: Float, fit: B
                     if (changed) commit()
                 }
             }) {
-                if (showHandles) {
+                if (showHandles && size.width > 0f && size.height > 0f) {
                     val v = fitViewport(photo.width.toFloat(), photo.height.toFloat(), size.width, size.height, zoom, pan.x, pan.y)
                     fun outline(rect: EditorRect, color: Color, start: Boolean) {
                         val pos = Offset(rect.x, rect.y)

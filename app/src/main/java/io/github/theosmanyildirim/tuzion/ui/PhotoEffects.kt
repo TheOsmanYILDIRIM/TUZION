@@ -35,8 +35,9 @@ internal data class PhotoEffects(
     )
 
     // New grading fields are persisted now; coordinator binds them to the extended shader API.
-    val legacyPresent: Boolean get() = windAmplitude != 0f || windPeriod != 4f || dustCount != 0 ||
-        dustOpacity != .25f || dustRadius != 3f || dustSeed != 0
+    val legacyWindPresent: Boolean get() = windAmplitude != 0f || windPeriod != 4f
+    val legacyDustPresent: Boolean get() = dustCount != 0 || dustOpacity != .25f || dustRadius != 3f || dustSeed != 0
+    val legacyPresent: Boolean get() = legacyWindPresent || legacyDustPresent
     fun resetColor() = copy(exposure = 0f, saturation = 1f, vignette = 0f,
         contrast = 1f, temperature = 0f, shadows = 0f, highlights = 0f)
     fun resetLegacy() = copy(windAmplitude = 0f, windPeriod = 4f, dustCount = 0,
