@@ -174,7 +174,7 @@ private fun RegionalWorkspace(photo: Bitmap, project: RegionProject, onChange: (
                         val target = currentSelected
                         val style = currentBrush
                         val sampleColor = currentEyedrop
-                        val accepted = !currentBusy && target != null
+                        val accepted = !currentBusy && target != null && !aspectError
                         val path = ArrayList<UV?>()
                         var multiple = false
                         var cancelled = false
@@ -261,8 +261,9 @@ private fun RegionalWorkspace(photo: Bitmap, project: RegionProject, onChange: (
                 FilterChip(panel == value,{ panel = if(panel==value) ToolPanel.NONE else value },
                     label={ Text(stringResource(label)) },enabled=!busy && enabled)
             }
-            FilterChip(showMask,{ showMask=!showMask },label={ Text(stringResource(R.string.regional_mask_overlay)) })
-            TextButton(onClick={
+            FilterChip(showMask,{ showMask=!showMask },label={ Text(stringResource(R.string.regional_mask_overlay)) },
+                enabled = enabled && !busy)
+            TextButton(enabled = enabled && !busy, onClick={
                 viewport=if(size.width>0&&size.height>0) RegionViewport(project.sourceWidth,project.sourceHeight,
                     size.width.toFloat(),size.height.toFloat()) else null
             }) { Text(stringResource(R.string.regional_fit)) }

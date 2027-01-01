@@ -4,7 +4,6 @@ import android.content.Context
 import io.github.theosmanyildirim.tuzion.regional.RegionProject
 import io.github.theosmanyildirim.tuzion.regional.RegionStore
 import io.github.theosmanyildirim.tuzion.regional.RegionSnapshotRef
-import io.github.theosmanyildirim.tuzion.regional.toRenderInput
 import io.github.theosmanyildirim.tuzion.wallpaper.pageAnchors
 import android.content.Intent
 import android.graphics.Bitmap
@@ -70,8 +69,9 @@ internal class SelectionStore(context: Context) {
             if (item.kind == "photo" && prefs["draft_uri"] == item.uri && prefs["draft_kind"] == "photo") {
                 item.copy(effects = if (prefs.keys.any { it.startsWith("draft_fx_") })
                     PhotoEffects.read("draft_") { prefs[it] } else item.effects,
-                    regionSnapshot = if (prefs.containsKey("draft_region_snapshot"))
-                        readRegionToken(prefs["draft_region_snapshot"]) else item.regionSnapshot)
+                    // Library record is written first; do not replace its newer
+                    // immutable token with an older draft pointer after interruption.
+                    regionSnapshot = item.regionSnapshot ?: readRegionToken(prefs["draft_region_snapshot"]))
             } else item
         }
     } catch (_: Exception) { emptyList() }

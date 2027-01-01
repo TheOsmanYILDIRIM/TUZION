@@ -119,11 +119,17 @@ internal fun FullPhotoEditor(item: LocalItem, photo: Bitmap?, loading: Boolean,
                     if (image != null) {
                         val scene = item.effects.scene(if (fit) PhotoCrop() else PhotoCrop(
                             item.start, item.end, item.y, item.start, scrub))
-                        if (painting && project != null) {
+                        if (painting && project == null) {
+                            Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
+                                if (!regionError) CircularProgressIndicator()
+                                else Text(stringResource(R.string.region_load_error), Modifier.padding(12.dp))
+                            }
+                        } else if (painting && project != null) {
                             RegionalEditor(image, project, onRegionChange,
                                 Modifier.weight(1f).fillMaxWidth(),
                                 preferredType = if (tool == EditorTool.MOTION) RegionType.MOTION else RegionType.EMITTER,
-                                history = history, enabled = !busy, onBusyChanged = onPaintBusy)
+                                history = history, enabled = !busy && regionMatches(project, item.uri, image.width, image.height),
+                                onBusyChanged = onPaintBusy)
                         } else {
                             PhotoWorkspace(image, item, aspect, fit, scene, regional,
                                 showHandles = fit && tool == EditorTool.FRAME && item.kind == "photo",

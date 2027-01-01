@@ -85,10 +85,13 @@ internal fun Studio(resumeRevision: Int, onThemeChanged: (Boolean) -> Unit) {
     val item = items.firstOrNull { it.uri == selected }
     val editing = page == Page.LIBRARY && editorOpen && item != null
     var photoLoading by remember(editing, selected, importRevision, resumeRevision) { mutableStateOf(editing) }
-    val photo by produceState<Bitmap?>(null, editing, selected, item?.kind, importRevision, resumeRevision) {
-        value = null
-        if (editing && item != null) value = store.preview(item)
-        photoLoading = false
+    // Key the state object itself, not just the producer coroutine. A newly
+    // selected item must never see the previous item's decoded bitmap.
+    val photo by key(editing, selected, item?.kind, importRevision, resumeRevision) {
+        produceState<Bitmap?>(null) {
+            if (editing && item != null) value = store.preview(item)
+            photoLoading = false
+        }
     }
     var project by remember(selected, editorOpen, importRevision) { mutableStateOf<RegionProject?>(null) }
     var savedProject by remember(selected, editorOpen, importRevision) { mutableStateOf<RegionProject?>(null) }
@@ -98,7 +101,10 @@ internal fun Studio(resumeRevision: Int, onThemeChanged: (Boolean) -> Unit) {
     var loadRetry by remember(selected, editorOpen) { mutableIntStateOf(0) }
     val regionWrite = remember(store) { Mutex() }
     val regional = remember(project) { project?.toRenderInput() ?: RegionRenderInput() }
-    val regionReady = item?.kind != "photo" || (project != null && photo != null && !photoLoading && !regionError)
+    val aspectMatches = project?.let { current ->
+        photo?.let { image -> item != null && regionMatches(current, item.uri, image.width, image.height) }
+    } == true
+    val regionReady = item?.kind != "photo" || (aspectMatches && !photoLoading && !regionError)
     LaunchedEffect(editing, selected, photo, loadRetry, importRevision) {
         val target = item ?: return@LaunchedEffect
         val image = photo ?: return@LaunchedEffect
@@ -138,8 +144,14 @@ internal fun Studio(resumeRevision: Int, onThemeChanged: (Boolean) -> Unit) {
         if (target.kind != "photo") return@withLock true
         val snapshot = project ?: return@withLock false
         val image = photo ?: return@withLock false
-        if (!regionMatches(snapshot, target.uri, image.width, image.height)) return@withLock false
-        if (savedProject === snapshot) return@withLock !regionError
+        if (!regionMatches(snapshot, target.uri, image.width, image.height)) {
+            regionError = true
+            return@withLock false
+        }
+        if (savedProject === snapshot) {
+            regionError = false
+            return@withLock true
+        }
         savingRegion = true
         try {
             val token = store.prepareRegion(snapshot)
@@ -165,8 +177,8 @@ internal fun Studio(resumeRevision: Int, onThemeChanged: (Boolean) -> Unit) {
             next.sourceHeight != prior.sourceHeight || busy || pendingApplyUri != null) return
         project = next
     }
-    LaunchedEffect(project, editorOpen) {
-        if (editorOpen && project != null && project !== savedProject) {
+    LaunchedEffect(project, editorOpen, photo) {
+        if (editorOpen && photo != null && project != null && project !== savedProject) {
             delay(450)
             flushRegion()
         }
@@ -248,7 +260,9 @@ internal fun Studio(resumeRevision: Int, onThemeChanged: (Boolean) -> Unit) {
         if (snapshot != null) commitSelection(snapshot)
         else if (wasPending != null) notify(R.string.apply_not_confirmed)
     }
-    val applyWallpaper: (LocalItem) -> Unit = { requested ->
+    val applyWallpaper: (LocalItem) -> Unit = apply@{ requested ->
+        if (busy || paintBusy || pendingApplyUri != null || !regionReady || regional.overflowIds.isNotEmpty())
+            return@apply
         commitDraft()
         scope.launch {
             busy = true
@@ -284,6 +298,7 @@ internal fun Studio(resumeRevision: Int, onThemeChanged: (Boolean) -> Unit) {
         }
     }
     fun closeEditor() {
+        if (busy || paintBusy || pendingApplyUri != null) return
         commitDraft()
         scope.launch {
             busy = true
