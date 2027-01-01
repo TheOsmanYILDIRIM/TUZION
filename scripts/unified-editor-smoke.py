@@ -39,7 +39,7 @@ def wait_node(labels, name, package=None, seconds=30):
         for n in doc.iter("node"):
             if package and n.get("package") != package:
                 continue
-            attrs = [n.get("text", "").casefold(), n.get("content-desc", "").casefold()]
+            attrs = [n.get("text", "").casefold(), *n.get("content-desc", "").casefold().split(" · ")]
             if any(s in attrs for s in labels):
                 bounds = list(map(int, re.findall(r"\d+", n.get("bounds", ""))))
                 if len(bounds) == 4 and bounds[2] > bounds[0] and bounds[3] > bounds[1]:
@@ -150,7 +150,14 @@ def viewport():
     return wait_node(["Original source framing","Source photo mask painting viewport"],"current-canvas",PACKAGE)
 
 def gpu(name):
-    return wait_node(["Live effect preview"],name,PACKAGE,seconds=45)
+    # The interactive overlay reports actual latest-render status. Its bounds
+    # are the workspace; compute the rounded full-source photo fit inside it.
+    x0,y0,x1,y1=wait_node(["Live effect preview"],name,PACKAGE,seconds=45)
+    bw=min(x1-x0,round((y1-y0)*W/H))
+    bh=min(y1-y0,round(bw*H/W))
+    left=x0+(x1-x0-bw)//2
+    top=y0+(y1-y0-bh)//2
+    return (left,top,left+bw,top+bh)
 
 def frames(name):
     b=gpu(name+"-gpu")

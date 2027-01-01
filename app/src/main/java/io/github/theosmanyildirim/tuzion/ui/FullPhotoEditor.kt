@@ -37,6 +37,7 @@ import androidx.compose.ui.unit.dp
 import io.github.theosmanyildirim.tuzion.R
 import io.github.theosmanyildirim.tuzion.graphics.PhotoCrop
 import io.github.theosmanyildirim.tuzion.graphics.PhotoScene
+import io.github.theosmanyildirim.tuzion.graphics.LivePhotoPreviewStatus
 import io.github.theosmanyildirim.tuzion.regional.*
 import kotlin.math.roundToInt
 
@@ -277,6 +278,8 @@ private fun PersistentPhotoCanvas(photo: Bitmap, item: LocalItem, scene: PhotoSc
     val busyChange by rememberUpdatedState(onPaintBusy)
     val scope = rememberCoroutineScope()
     val image = remember(photo) { photo.asImageBitmap() }
+    var renderStatus by remember(photo) { mutableStateOf(LivePhotoPreviewStatus.PREPARING) }
+    val liveDescription = stringResource(R.string.fx_live_preview)
     val description = stringResource(if (paintMode) R.string.regional_viewport
         else if (fit) R.string.editor_source_original else R.string.crop_preview_description)
     val density = LocalDensity.current
@@ -302,7 +305,7 @@ private fun PersistentPhotoCanvas(photo: Bitmap, item: LocalItem, scene: PhotoSc
             }
         // Unconditional for photo: even identity, mask-hidden, color, frame, paused,
         // or different layer uses this same AndroidView composition and texture.
-        if (item.kind == "photo") RegionalPreviewSlot(photo,scene,item.fps,regional,display,playing)
+        if (item.kind == "photo") RegionalPreviewSlot(photo,scene,item.fps,regional,display,playing) { renderStatus = it }
         else Canvas(display.semantics { contentDescription = description }) {
             val c = v.crop
             val sw = (c.width*photo.width).roundToInt().coerceIn(1,photo.width)
@@ -312,7 +315,10 @@ private fun PersistentPhotoCanvas(photo: Bitmap, item: LocalItem, scene: PhotoSc
                 dstSize=IntSize(size.width.roundToInt().coerceAtLeast(1),size.height.roundToInt().coerceAtLeast(1)))
         }
         if (paintMode) RegionalPaintOverlay(v,overlayLayer,state,Modifier.fillMaxSize())
-        Canvas(Modifier.fillMaxSize().semantics { contentDescription = description }
+        Canvas(Modifier.fillMaxSize().semantics {
+            contentDescription = if (item.kind == "photo" && renderStatus == LivePhotoPreviewStatus.RENDERED)
+                "$description · $liveDescription" else description
+        }
             .pointerInput(photo,vw,vh,desired,fit,showHandles,paintMode,layer?.id,enabled) {
                 if (!enabled) return@pointerInput
                 awaitEachGesture {
