@@ -86,6 +86,24 @@ jobs:
           adb shell input keyevent 82
           adb shell wm size 720x1280
           adb shell wm density 320
+          # Boot-completed does not guarantee Pixel Launcher has finished first-run work.
+          # Stabilize the system before app launch; preserve any ANR as evidence.
+          sleep 35
+          adb shell dumpsys window > smoke-output/window-before-launch.txt
+          adb shell dumpsys activity lastanr > smoke-output/lastanr-before-launch.txt
+          if grep -E 'mCurrentFocus=.*Application Not Responding: com.google.android.apps.nexuslauncher' smoke-output/window-before-launch.txt; then
+            adb exec-out screencap -p > smoke-output/launcher-anr-before-launch.png
+            # Reset only the unrelated test-device launcher before testing our app.
+            adb shell am force-stop com.google.android.apps.nexuslauncher
+            sleep 5
+            adb shell input keyevent KEYCODE_HOME
+            sleep 20
+          fi
+          adb shell dumpsys window > smoke-output/window-ready.txt
+          if grep -E 'mCurrentFocus=.*Application Not Responding:' smoke-output/window-ready.txt; then
+            echo "System still has an ANR before app launch" >&2
+            exit 1
+          fi
           adb shell settings put global window_animation_scale 0
           adb shell settings put global transition_animation_scale 0
           adb shell settings put global animator_duration_scale 0
@@ -94,7 +112,12 @@ jobs:
           adb shell cmd uimode night no
           adb shell am start -W -n "$package/.MainActivity" | tee smoke-output/launch-light.txt
           grep -F 'Status: ok' smoke-output/launch-light.txt
-          sleep 3
+          # Wait for the real app window to settle; do not accept a system modal as app UI.
+          for i in $(seq 1 12); do
+            adb shell dumpsys window > smoke-output/window-light.txt
+            if grep -E 'mCurrentFocus=.*io.github.theosmanyildirim.tuzion/.MainActivity' smoke-output/window-light.txt; then break; fi
+            sleep 3
+          done
           adb shell pidof "$package"
           adb shell dumpsys window > smoke-output/window-light.txt
           adb exec-out screencap -p > smoke-output/library-light.png
