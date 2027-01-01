@@ -127,10 +127,8 @@ internal fun PhotoEffectPreviewSlot(photo: Bitmap, scene: PhotoScene, fps: Int, 
     )) { status = it }
 }
 
-/** Coordinator: after #42, set this flag true and pass playing = playing to RegionalLivePhotoPreview.
- * This isolated branch cannot claim pause until the host clock actually supports it.
- */
-internal const val PREVIEW_PLAYBACK_BOUND = false
+/** The persistent preview host supports a real frozen animation clock. */
+internal const val PREVIEW_PLAYBACK_BOUND = true
 
 /** Persistent source-anchored regional GLES playback, including truthful renderer status. */
 @Composable
@@ -138,10 +136,8 @@ internal fun RegionalPreviewSlot(photo: Bitmap, scene: PhotoScene, fps: Int,
     regional: RegionRenderInput, modifier: Modifier = Modifier, playing: Boolean = true) {
     var status by remember(photo) { mutableStateOf(LivePhotoPreviewStatus.PREPARING) }
     val description = stringResource(R.string.fx_live_preview)
-    // A2 supplies actual pause; never pretend the legacy host has frozen animation.
-    val playbackDescription = if (!playing && !PREVIEW_PLAYBACK_BOUND) stringResource(R.string.editor_pause_pending) else description
     RegionalLivePhotoPreview(photo, scene, fps, regional, modifier.then(
-        if (status == LivePhotoPreviewStatus.RENDERED) Modifier.semantics { contentDescription = playbackDescription }
+        if (status == LivePhotoPreviewStatus.RENDERED) Modifier.semantics { contentDescription = description }
         else Modifier
-    )) { status = it }
+    ), playing = playing) { status = it }
 }

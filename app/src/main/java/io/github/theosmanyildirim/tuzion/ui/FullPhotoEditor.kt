@@ -142,9 +142,6 @@ internal fun FullPhotoEditor(item: LocalItem, photo: Bitmap?, loading: Boolean,
                     modifier = Modifier.weight(1f))
                 TextButton(onClick = onRetryRegion, enabled = !locked) { Text(stringResource(R.string.region_retry)) }
             }
-            if (regional.overflowIds.isNotEmpty()) Text(stringResource(R.string.region_apply_overflow),
-                color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.labelSmall,
-                modifier = Modifier.padding(horizontal = 8.dp))
             if (state.error) Text(stringResource(R.string.regional_edit_error),
                 color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.labelSmall)
         }

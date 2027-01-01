@@ -168,4 +168,32 @@ class PreviewPolicyTest {
         assertEquals(.8f, source.crop.horizontalStart, 0f)
         assertEquals(.4f, previewScene(PhotoScene(crop = PhotoCrop(.4f, .4f))).crop.horizontalAnchor, 0f)
     }
+    @Test fun fullStackInputAndPartialMaskCacheTrackEveryLayer() {
+        val mask = RegionMask.fromWeights(2, 2, byteArrayOf(-1, -1, 0, 0))
+        val layers = (0..7).map { i ->
+            io.github.theosmanyildirim.tuzion.regional.RegionRenderLayer(
+                RegionalLayerScene("layer-$i", motion = RegionalMotion(amplitude = .01f)), mask)
+        }
+        val input = RegionRenderInput("source", layers = layers)
+        val cache = PreviewRegionalCache()
+        assertTrue(cache.needsLayerMasks(input.layerMaskKey))
+        assertTrue(cache.retainedLayers(input.layerMaskKey).isEmpty())
+        cache.markLayerMasks(input.layerMaskKey)
+        cache.markLayerScene(input.layerScenes)
+        assertFalse(cache.needsLayerScene(input.layerScenes))
+        val reorder = input.copy(layers = layers.reversed())
+        assertTrue(cache.needsLayerScene(reorder.layerScenes))
+        assertFalse(cache.needsLayerMasks(reorder.layerMaskKey))
+        val next = input.copy(layers = layers.dropLast(1) + layers.last().copy(
+            mask = RegionMask.fromWeights(2, 2, byteArrayOf(0, -1, -1, 0))))
+        assertTrue(cache.needsLayerMasks(next.layerMaskKey))
+        assertEquals(7, cache.retainedLayers(next.layerMaskKey).size)
+        val photo = Any()
+        assertFalse(previewSameInput(photo, PhotoScene(), 30, input, photo, PhotoScene(), 30, next))
+        assertFalse(previewSameInput(photo, PhotoScene(), 30, input, photo, PhotoScene(), 30, reorder))
+        assertTrue(cache.retainedLayers(next.copy(sourceId = "other").layerMaskKey).isEmpty())
+        cache.invalidate()
+        assertTrue(cache.retainedLayers(next.layerMaskKey).isEmpty())
+    }
+
 }

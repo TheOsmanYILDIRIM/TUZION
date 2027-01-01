@@ -35,7 +35,8 @@ internal fun previewSameInput(
     photo: Any, scene: PhotoScene, fps: Int, regional: RegionRenderInput,
 ): Boolean = oldPhoto === photo && oldScene == scene && oldFps == fps &&
     oldRegional.maskKey == regional.maskKey && oldRegional.scene == regional.scene &&
-    oldRegional.overflowIds == regional.overflowIds
+    oldRegional.overflowIds == regional.overflowIds &&
+    oldRegional.layerMaskKey == regional.layerMaskKey && oldRegional.layerScenes == regional.layerScenes
 
 /** Worker-only cache of successful GPU operations; invalidated by every source upload/detach. */
 internal class PreviewRegionalCache {
@@ -46,7 +47,18 @@ internal class PreviewRegionalCache {
     fun needsScene(next: RegionalScene): Boolean = scene != next
     fun markMasks(next: RegionRenderInput.MaskKey) { key = next }
     fun markScene(next: RegionalScene) { scene = next }
-    fun invalidate() { key = null; scene = null }
+    private var layerKey: RegionRenderInput.LayerMaskKey? = null
+    private var layerScene: List<RegionalLayerScene>? = null
+    fun needsLayerMasks(next: RegionRenderInput.LayerMaskKey): Boolean = layerKey != next
+    fun needsLayerScene(next: List<RegionalLayerScene>): Boolean = layerScene != next
+    fun retainedLayers(next: RegionRenderInput.LayerMaskKey): Set<String> {
+        val previous = layerKey ?: return emptySet()
+        if (previous.sourceId != next.sourceId) return emptySet()
+        return next.revisions.filter { (id, revision) -> previous.revisions[id] == revision }.keys
+    }
+    fun markLayerMasks(next: RegionRenderInput.LayerMaskKey) { layerKey = next }
+    fun markLayerScene(next: List<RegionalLayerScene>) { layerScene = next }
+    fun invalidate() { key = null; scene = null; layerKey = null; layerScene = null }
 }
 
 /** At most three resize retries after the initial false draw; never catch up with bursts. */

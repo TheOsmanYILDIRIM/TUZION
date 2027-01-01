@@ -39,8 +39,6 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.LifecycleOwner
 import androidx.lifecycle.findViewTreeLifecycleOwner
-import androidx.compose.ui.res.stringResource
-import io.github.theosmanyildirim.tuzion.R
 import io.github.theosmanyildirim.tuzion.regional.RegionRenderInput
 import io.github.theosmanyildirim.tuzion.regional.toOpaqueBitmap
 
@@ -68,7 +66,7 @@ fun LivePhotoPreview(
 /**
  * Same single GLES host with source-local motion and emitter masks. Caller must submit the
  * photo and its matching sourceId snapshot together; Bitmap alone carries no item identity.
- * RENDERED describes the first supported motion/emitter pair; overflow is explicitly labeled.
+ * RENDERED describes the complete supported regional stack for the latest submitted edit.
  */
 // Compatibility for the former positional callback signature.
 @Composable
@@ -129,16 +127,7 @@ fun RegionalLivePhotoPreview(
                 style = MaterialTheme.typography.labelSmall,
             )
         }
-        if (regional.overflowIds.isNotEmpty() &&
-            (status == LivePhotoPreviewStatus.RENDERED || status == LivePhotoPreviewStatus.UPDATING)) {
-            Text(
-                stringResource(R.string.regional_overflow, regional.overflowIds.size),
-                modifier = Modifier.align(Alignment.BottomCenter)
-                    .background(MaterialTheme.colorScheme.surface),
-                color = MaterialTheme.colorScheme.onSurface,
-                style = MaterialTheme.typography.labelSmall,
-            )
-        }
+
     }
 }
 
@@ -562,29 +551,27 @@ private class PreviewWorker(context: Context, private val callback: (LivePhotoPr
             }
             if (!isCurrent(snapshot)) return
             val regional = input.regional
-            require(regional.sourceId != null || (regional.motionMask == null && regional.emitterMask == null)) {
+            require(regional.sourceId != null || regional.renderLayers.isEmpty()) {
                 "Regional mask requires a source ID"
             }
-            if (regionalCache.needsScene(regional.scene)) {
-                check(engine.submitRegional(target.generation, regional.scene))
-                regionalCache.markScene(regional.scene)
+            if (regionalCache.needsLayerScene(regional.layerScenes)) {
+                check(engine.submitRegionalLayers(target.generation, regional.layerScenes))
+                regionalCache.markLayerScene(regional.layerScenes)
             }
-            if (regionalCache.needsMasks(regional.maskKey)) {
-                // The renderer retains no Bitmap references. Convert only on revision changes.
-                var motionBitmap: Bitmap? = null
-                var emitterBitmap: Bitmap? = null
+            if (regionalCache.needsLayerMasks(regional.layerMaskKey)) {
+                val retained = regionalCache.retainedLayers(regional.layerMaskKey)
+                val changed = LinkedHashMap<String, Bitmap>()
                 try {
+                    for (layer in regional.renderLayers) {
+                        if (!isCurrent(snapshot)) return
+                        if (layer.id !in retained) changed[layer.id] = layer.mask.toOpaqueBitmap()
+                    }
                     if (!isCurrent(snapshot)) return
-                    motionBitmap = regional.motionMask?.toOpaqueBitmap()
-                    if (!isCurrent(snapshot)) return
-                    emitterBitmap = regional.emitterMask?.toOpaqueBitmap()
-                    if (!isCurrent(snapshot)) return
-                    check(engine.uploadRegionalMasks(target.generation, ++regionalUploadRevision,
-                        motionBitmap, emitterBitmap))
-                    regionalCache.markMasks(regional.maskKey)
+                    check(engine.uploadRegionalLayerMasks(target.generation, ++regionalUploadRevision,
+                        changed, retained))
+                    regionalCache.markLayerMasks(regional.layerMaskKey)
                 } finally {
-                    motionBitmap?.recycle()
-                    emitterBitmap?.recycle()
+                    changed.values.forEach { it.recycle() }
                 }
             }
             if (!isCurrent(snapshot)) return

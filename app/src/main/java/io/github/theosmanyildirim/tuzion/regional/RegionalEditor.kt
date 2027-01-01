@@ -275,7 +275,6 @@ internal fun RegionalEditor(project: RegionProject, type: RegionType, state: Reg
     val matching = project.layers.filter { it.type == type }
     val selected = state.selected(project, type)
     val allowed = enabled && !state.busy
-    val overflow = remember(project) { project.toRenderInput().overflowIds }
     val motion = type == RegionType.MOTION
     val name = stringResource(if (motion) R.string.regional_motion else R.string.regional_emitter)
     var expanded by remember { mutableStateOf(false) }
@@ -294,8 +293,7 @@ internal fun RegionalEditor(project: RegionProject, type: RegionType, state: Reg
                 }
                 DropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
                     matching.forEach { layer ->
-                        DropdownMenuItem(text = { Text(layer.name + if (layer.id in overflow)
-                            " · " + stringResource(R.string.regional_not_rendered) else "") },
+                        DropdownMenuItem(text = { Text(layer.name) },
                             onClick = { state.select(layer); expanded = false })
                     }
                 }
