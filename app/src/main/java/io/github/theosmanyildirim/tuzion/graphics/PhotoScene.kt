@@ -125,6 +125,13 @@ data class PreviewPlacement(val baseWidth: Int, val baseHeight: Int,
         require(listOf(left, top, width, height).all { it.isFinite() })
         require(width > 0f && height > 0f)
     }
+    fun visibleQuad(): CropRect {
+        val l = left.coerceIn(0f, 1f)
+        val t = top.coerceIn(0f, 1f)
+        val r = (left + width).coerceIn(0f, 1f)
+        val b = (top + height).coerceIn(0f, 1f)
+        return CropRect(l, t, (r - l).coerceAtLeast(0f), (b - t).coerceAtLeast(0f))
+    }
     fun scissor(viewWidth: Int, viewHeight: Int): PreviewScissor {
         require(viewWidth > 0 && viewHeight > 0)
         fun x(f: Float) = (f * viewWidth).roundToInt().coerceIn(0, viewWidth)

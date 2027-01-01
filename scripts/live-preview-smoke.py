@@ -219,7 +219,7 @@ shot("live-source")
 tool("Motion","live-motion")
 tap(["Add motion"],"live-add-motion",PACKAGE)
 hide_tools("live-hide-motion")
-for index,y in enumerate((.26,.29,.32)):
+for index,y in enumerate((.26,.29,.32,.40,.43)):
     token=paint(.24,y,.68,y,"live-paint-"+str(index))
 b=frames("live-motion")
 roi=uv_box(b,.20,.22,.72,.36)
@@ -228,6 +228,55 @@ m=differences("live-motion-a","live-motion-b",roi)
 f=differences("live-motion-a","live-motion-b",far)
 print("Live editor motion/far",m,f)
 assert m>100 and f==0,(m,f)
+
+# Exercise production zoom control (same saved camera as pinch), not a test
+# preference or synthetic renderer status. Test while the editor is playing.
+fit_box=b
+workspace=viewport()
+def centered_zoom_roi(source, workspace, scale, x0,y0,x1,y1):
+    sw=(source[2]-source[0])*scale
+    sh=(source[3]-source[1])*scale
+    left=(workspace[0]+workspace[2]-sw)/2
+    top=(workspace[1]+workspace[3]-sh)/2
+    return (max(workspace[0],round(left+x0*sw)),
+            max(workspace[1],round(top+y0*sh)),
+            min(workspace[2],round(left+x1*sw)),
+            min(workspace[3],round(top+y1*sh)))
+for z in (2,4,8):
+    tap(["Change zoom"],"live-zoom-"+str(z),PACKAGE)
+    gpu("live-zoom-render-"+str(z))
+    # At 8x the visible center of the photo begins near .4375; use the
+    # 2x and 4x tests for the upper painted region, then return to 1x.
+    if z==8:
+        shot("live-zoom-8")
+        continue
+    time.sleep(.42)
+    shot("live-zoom-"+str(z)+"-a")
+    time.sleep(.73)
+    shot("live-zoom-"+str(z)+"-b")
+    close_roi=centered_zoom_roi(fit_box,workspace,z,.35,.39,.65,.45)
+    close_far=centered_zoom_roi(fit_box,workspace,z,.40,.50,.60,.55)
+    moving=differences("live-zoom-"+str(z)+"-a","live-zoom-"+str(z)+"-b",close_roi)
+    still=differences("live-zoom-"+str(z)+"-a","live-zoom-"+str(z)+"-b",close_far)
+    print("Zoom motion/far",z,moving,still)
+    assert moving>100 and still==0,(z,moving,still)
+    assert differences("live-motion-a","live-zoom-"+str(z)+"-a",close_roi)>100,"Zoom did not change visible photo"
+    if z==4:
+        tap(["Pause"],"live-zoom-pause",PACKAGE)
+        gpu("live-zoom-paused")
+        time.sleep(.5)
+        shot("live-zoom-paused-a")
+        time.sleep(.8)
+        shot("live-zoom-paused-b")
+        assert differences("live-zoom-paused-a","live-zoom-paused-b",close_roi)==0
+        tap(["Play"],"live-zoom-play",PACKAGE)
+        gpu("live-zoom-resumed")
+        shot("live-zoom-resumed-a")
+        time.sleep(.73)
+        shot("live-zoom-resumed-b")
+        assert differences("live-zoom-resumed-a","live-zoom-resumed-b",close_roi)>100
+tap(["Change zoom"],"live-zoom-reset",PACKAGE)
+b=gpu("live-zoom-fit")
 tap(["Pause"],"live-pause",PACKAGE)
 b=gpu("live-paused")
 time.sleep(.5)
@@ -263,4 +312,4 @@ assert m>100 and e>20 and f==0,(m,e,f)
 assert differences("live-combined-a","live-after-background-a",far)==0,"Static exterior changed or black on resume"
 after=prefs("live-after-background-prefs")
 assert after.get("draft_region_snapshot")==token and active_values(after)==prior
-print("Actual live editor motion, emitter, pause/resume and background recovery PASS")
+print("Actual live editor zoom 2x/4x motion, emitter, pause/resume and background recovery PASS")

@@ -416,8 +416,11 @@ private class PreviewWorker(context: Context, private val callback: (LivePhotoPr
         if (sourceChanged) hasPresented = false
         // Same-source slider/brush edits may finish one coherent in-flight frame rather than
         // starve forever under input. Source, gate, generation and play changes interrupt work.
+        val cameraChanged = old?.placement != placement
+        // A zoom edit queues an immediate frame but must not interrupt the clock,
+        // invalidate a mask upload, or rely on a stale animation deadline.
         changeLocked(request.copy(input = PreviewInput(photo, scene, fps, regional, playing, placement)),
-            interrupt = sourceChanged || old?.playing != playing, immediate = sourceChanged)
+            interrupt = sourceChanged || old?.playing != playing, immediate = sourceChanged || cameraChanged)
         reportLocked(if (hasPresented) LivePhotoPreviewStatus.UPDATING else LivePhotoPreviewStatus.PREPARING)
     }
 

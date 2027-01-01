@@ -157,7 +157,7 @@ class PhotoRenderer(private val assets: AssetManager) : AutoCloseable {
             vao = query[0]
             if (vao == 0) throw RendererFailure("No vertex array")
             GL.glBindVertexArray(vao)
-            photoProgram = program("photo", listOf("uPhoto", "uCrop", "uPlacement", "uExposure", "uSaturation", "uVignette", "uGrade", "uRegionalMask", "uRegionalWind",
+            photoProgram = program("photo", listOf("uPhoto", "uCrop", "uPlacement", "uVisibleQuad", "uExposure", "uSaturation", "uVignette", "uGrade", "uRegionalMask", "uRegionalWind",
                 "uLayerWind[0]", "uLayerCount") + layerSamplerNames)
             regionalProgram = program("regional_dust", listOf("uPhase", "uCrop", "uPlacement", "uViewport", "uMotion", "uRadius", "uColor"))
             GL.glDisable(GL.GL_DEPTH_TEST)
@@ -454,6 +454,8 @@ class PhotoRenderer(private val assets: AssetManager) : AutoCloseable {
             val p = checkNotNull(photoProgram)
             GL.glUseProgram(p.handle)
             setPlacement(p, placement)
+            val quad = placement?.visibleQuad() ?: CropRect(0f, 0f, 1f, 1f)
+            GL.glUniform4f(p["uVisibleQuad"], quad.x, quad.y, quad.width, quad.height)
             GL.glActiveTexture(GL.GL_TEXTURE0)
             GL.glBindTexture(GL.GL_TEXTURE_2D, photoTexture)
             GL.glUniform1i(p["uPhoto"], 0)
