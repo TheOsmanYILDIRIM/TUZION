@@ -137,6 +137,9 @@ jobs:
           adb shell pidof "$package"
           adb shell input keyevent 4
           sleep 2
+          if [[ "$GITHUB_REF_NAME" == "fix/phone-framing-apply" ]]; then
+            python3 scripts/phone-framing-smoke.py
+          fi
           adb logcat -d -b crash > smoke-output/crash.log
           if grep -F "Process: $package," smoke-output/crash.log; then exit 1; fi
           sha256sum app/build/outputs/apk/debug/app-debug.apk > smoke-output/apk-sha256.txt

@@ -435,6 +435,17 @@ private fun Editor(item: LocalItem, resumeRevision: Int, importRevision: Int, st
                                 FrameTile(p.bitmap, item, 0f, aspect, R.string.video_still)
                             }
                             Text(stringResource(R.string.video_crop_later), style = MaterialTheme.typography.bodySmall)
+                            if (horizontal) {
+                                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                                    Column(Modifier.weight(1f)) {
+                                        SliderControl(R.string.left_page, item.start, { onChange(item.copy(start = minOf(it, item.end))) }, busy)
+                                    }
+                                    Column(Modifier.weight(1f)) {
+                                        SliderControl(R.string.right_page, item.end, { onChange(item.copy(end = maxOf(it, item.start))) }, busy)
+                                    }
+                                }
+                            }
+                            if (vertical) SliderControl(R.string.vertical_anchor, item.y, { onChange(item.copy(y = it)) }, busy)
                         }
                     } else {
                         Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
@@ -450,7 +461,7 @@ private fun Editor(item: LocalItem, resumeRevision: Int, importRevision: Int, st
                     }
                 }
             }
-            TextButton(onClick = { advanced = !advanced }, modifier = Modifier.fillMaxWidth()) {
+            TextButton(onClick = { advanced = !advanced }, modifier = Modifier.align(Alignment.CenterHorizontally)) {
                 Text(stringResource(R.string.advanced_settings))
             }
             if (advanced) {
@@ -472,7 +483,7 @@ private fun Editor(item: LocalItem, resumeRevision: Int, importRevision: Int, st
 private fun FrameTile(image: ImageBitmap, item: LocalItem, scrub: Float, aspect: Float, label: Int) {
     Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(2.dp)) {
         val description = stringResource(label)
-        Box(Modifier.height(if (aspect > 1f) 72.dp else 128.dp).aspectRatio(aspect, matchHeightConstraintsFirst = true)
+        Box(Modifier.height(if (aspect > 1f) 56.dp else 128.dp).aspectRatio(aspect, matchHeightConstraintsFirst = true)
             .clip(RoundedCornerShape(10.dp)).background(MaterialTheme.colorScheme.surface)
             .semantics { contentDescription = description }) {
             CropCanvas(image, item, scrub)

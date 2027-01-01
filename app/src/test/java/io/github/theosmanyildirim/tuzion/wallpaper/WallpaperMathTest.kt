@@ -23,8 +23,8 @@ class WallpaperMathTest {
         assertEquals(.5f, scrollFraction(.5f, .25f)!!, .0001f)
     }
 
-    @Test fun reverseAnchorsAndClamping() {
-        assertEquals(-1125f, cover(2000, 1000, 500, 1000, 2f, -1f, Float.NaN, .25f).left, .0001f)
+    @Test fun oldReversedAnchorsAreOrderedAndClamped() {
+        assertEquals(-375f, cover(2000, 1000, 500, 1000, 2f, -1f, Float.NaN, .25f).left, .0001f)
         assertEquals(.5f, anchor(Float.POSITIVE_INFINITY), .0001f)
     }
 
