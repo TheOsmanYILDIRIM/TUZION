@@ -215,6 +215,7 @@ internal fun FullPhotoEditor(item: LocalItem, photo: Bitmap?, loading: Boolean,
         val wide = maxWidth > maxHeight * 1.5f && maxWidth >= 500.dp
         val rail = minOf(280.dp, maxWidth * .35f)
         val panelHeight = maxHeight * .40f
+        val sidePanelWidth = minOf(maxWidth * .30f, 280.dp)
         Row(Modifier.fillMaxSize()) {
             if (wide) Column(Modifier.width(rail).fillMaxHeight().verticalScroll(rememberScrollState())) {
                 header(); modes(); notices(); toolbar()
@@ -241,7 +242,7 @@ internal fun FullPhotoEditor(item: LocalItem, photo: Bitmap?, loading: Boolean,
                             style = MaterialTheme.typography.labelSmall, modifier = Modifier.padding(horizontal = 8.dp))
                         if (!fit) EditorSlider(R.string.scrub, scrub, !locked, { scrub = it }, {})
                     }
-                    if (wide && panelOpen) panel(Modifier.widthIn(max = minOf(maxWidth*.30f, 280.dp)).fillMaxHeight())
+                    if (wide && panelOpen) panel(Modifier.widthIn(max = sidePanelWidth).fillMaxHeight())
                 }
                 if (!wide) {
                     panel(Modifier.fillMaxWidth().heightIn(max = panelHeight))
