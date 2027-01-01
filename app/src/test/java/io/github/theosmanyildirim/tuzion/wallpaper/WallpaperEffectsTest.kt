@@ -54,6 +54,16 @@ class WallpaperEffectsTest {
         assertEquals(30, sanitizeFps("60"))
     }
 
+    @Test fun schedulerDoesNotQueueOrRedrawStaticScenesWithoutDirtyWork() {
+        val grade = PhotoScene(exposure = 1f)
+        val motion = PhotoScene(windAmplitude = .01f)
+        assertTrue(shouldRenderEffect(true, false, true, grade))
+        assertFalse(shouldRenderEffect(true, false, false, grade))
+        assertTrue(shouldRenderEffect(true, false, false, motion))
+        assertFalse(shouldRenderEffect(true, true, true, motion))
+        assertFalse(shouldRenderEffect(false, false, true, motion))
+    }
+
     @Test fun staleGenerationAndHiddenMotionCannotRender() {
         val gate = RenderGate()
         gate.visible = true

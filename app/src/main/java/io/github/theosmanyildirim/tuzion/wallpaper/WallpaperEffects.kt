@@ -34,3 +34,7 @@ internal val PhotoScene.motionActive: Boolean get() = windAmplitude > 0f || dust
 
 /** Ceil the interval in milliseconds; do not exceed requested motion FPS or catch up in bursts. */
 internal fun frameIntervalMillis(fps: Int): Long = (1000L + sanitizeFps(fps) - 1) / sanitizeFps(fps)
+
+/** Shared by the tick and scheduling paths: no queue buildup, no idle grading loop. */
+internal fun shouldRenderEffect(open: Boolean, inFlight: Boolean, dirty: Boolean, scene: PhotoScene): Boolean =
+    open && !inFlight && (dirty || scene.motionActive)

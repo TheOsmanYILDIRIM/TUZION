@@ -191,6 +191,7 @@ class TuzionWallpaperService : WallpaperService() {
         private fun requestUpdate() {
             // Preference callbacks and platform events are coalesced, never a repeating timer.
             if (gate.open) {
+                main.removeCallbacks(effectTick)
                 main.removeCallbacks(update)
                 main.post(update)
             }
@@ -272,7 +273,7 @@ class TuzionWallpaperService : WallpaperService() {
         private fun scheduleEffect() {
             main.removeCallbacks(effectTick)
             val input = effectInput ?: return
-            if (!canDraw() || effectInFlight || (!dirty && !input.scene.motionActive)) return
+            if (!shouldRenderEffect(canDraw(), effectInFlight, dirty, input.scene)) return
             val at = if (input.scene.motionActive) maxOf(SystemClock.uptimeMillis(), nextEffectAt)
                 else SystemClock.uptimeMillis()
             main.postAtTime(effectTick, at)
@@ -281,7 +282,7 @@ class TuzionWallpaperService : WallpaperService() {
         private fun renderEffectFrame() {
             val input = effectInput ?: return
             val session = effects ?: return
-            if (!canDraw() || effectInFlight || (!dirty && !input.scene.motionActive)) return
+            if (!shouldRenderEffect(canDraw(), effectInFlight, dirty, input.scene)) return
             val epoch = gate.generation
             effectInFlight = true
             dirty = false

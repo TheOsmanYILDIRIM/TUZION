@@ -5,6 +5,7 @@ import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.ColorSpace
+import android.graphics.Rect
 import android.os.Handler
 import android.os.SystemClock
 import android.view.Surface
@@ -26,7 +27,7 @@ internal fun normalizeEffectPhoto(raw: Bitmap): Bitmap {
         true, ColorSpace.get(ColorSpace.Named.SRGB))
     Canvas(result).apply {
         drawColor(PHOTO_FALLBACK_COLOR)
-        drawBitmap(raw, 0f, 0f, null)
+        drawBitmap(raw, null, Rect(0, 0, result.width, result.height), null)
     }
     result.setHasAlpha(false)
     raw.recycle() // exclusively owned by decode worker, never submitted
@@ -119,6 +120,8 @@ internal class EffectSession(
                 }
             }
             owner.shutdown()
+        } else {
+            return closed.count == 0L && closeSuccess
         }
         return try { closed.await(800, TimeUnit.MILLISECONDS) && closeSuccess }
         catch (_: InterruptedException) { Thread.currentThread().interrupt(); false }
