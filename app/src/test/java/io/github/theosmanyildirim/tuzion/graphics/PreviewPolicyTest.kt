@@ -2,6 +2,8 @@ package io.github.theosmanyildirim.tuzion.graphics
 
 import org.junit.Assert.*
 import org.junit.Test
+import io.github.theosmanyildirim.tuzion.regional.RegionRenderInput
+import io.github.theosmanyildirim.tuzion.regional.RegionMask
 
 class PreviewPolicyTest {
     private val open = PreviewGate(true, true, true, true, true)
@@ -31,6 +33,68 @@ class PreviewPolicyTest {
         assertEquals(0L, previewNextDelay(open.open, true, true, 0, 30, 100))
         for (retry in 0..2) assertEquals(34L, previewNextDelay(open.open, false, false, retry, 30, 0))
         assertNull(previewNextDelay(open.open, true, false, 3, 30, 0))
+    }
+
+    @Test fun regionalOnlyMotionUsesActualUploadedGate() {
+        val grade = PhotoScene(contrast = 1.3f, temperature = .5f, shadows = .2f, highlights = -.2f)
+        assertFalse(previewMotion(grade, false))
+        assertTrue(previewMotion(grade, true))
+        assertTrue(previewMotion(PhotoScene(windAmplitude = .001f), false))
+        assertNull(previewNextDelay(true, previewMotion(grade, false), true, 0, 60, 0))
+        assertEquals(17L, previewNextDelay(true, previewMotion(grade, true), true, 0, 60, 0))
+        assertNull(previewNextDelay(false, previewMotion(grade, true), true, 0, 60, 0))
+    }
+
+    @Test fun maskCacheRevisionSourceNullAndReupload() {
+        val cache = PreviewRegionalCache()
+        val m = RegionMask.empty(20, 10)
+        val region = RegionRenderInput("source-a", RegionalScene(motion = RegionalMotion(amplitude = .01f)), m)
+        assertTrue(cache.needsMasks(region.maskKey))
+        assertTrue(cache.needsScene(region.scene))
+        cache.markScene(region.scene)
+        cache.markMasks(region.maskKey)
+        assertFalse(cache.needsScene(region.scene))
+        assertFalse(cache.needsMasks(region.maskKey))
+        val changed = region.copy(scene = RegionalScene(motion = RegionalMotion(amplitude = .02f)))
+        assertTrue(cache.needsScene(changed.scene))
+        assertFalse(cache.needsMasks(changed.maskKey))
+        val next = region.copy(motionMask = RegionMask.empty(20, 10))
+        assertTrue(cache.needsMasks(next.maskKey))
+        assertTrue(cache.needsMasks(region.copy(sourceId = "source-b").maskKey))
+        assertTrue(cache.needsMasks(RegionRenderInput("source-a").maskKey))
+        assertTrue(cache.needsMasks(region.copy(emitterMask = RegionMask.empty(20, 10)).maskKey))
+        // Both a photo swap and a legacy white-mask replacement invoke invalidate().
+        repeat(2) {
+            cache.invalidate()
+            assertTrue(cache.needsScene(region.scene))
+            assertTrue(cache.needsMasks(region.maskKey))
+            cache.markScene(region.scene)
+            cache.markMasks(region.maskKey)
+        }
+        val empty = RegionRenderInput("source-a")
+        cache.markScene(empty.scene)
+        cache.markMasks(empty.maskKey)
+        assertFalse(cache.needsMasks(empty.maskKey))
+        assertFalse(cache.needsScene(empty.scene))
+    }
+
+    @Test fun mailboxKeysAndStaleVisibilityDisposal() {
+        val photo = Any()
+        val scene = PhotoScene()
+        val mask = RegionMask.empty(32, 16)
+        val region = RegionRenderInput("source", motionMask = mask)
+        val duplicate = region.copy(motionMask = RegionMask.fromWeights(mask.width, mask.height,
+            mask.copyWeights(), mask.revision))
+        assertTrue(previewSameInput(photo, scene, 30, region, photo, scene, 30, duplicate))
+        assertFalse(previewSameInput(photo, scene, 30, region, Any(), scene, 30, region))
+        assertFalse(previewSameInput(photo, scene, 30, region, photo, scene, 30, region.copy(sourceId = "other")))
+        assertFalse(previewSameInput(photo, scene, 30, region, photo, scene, 15, region))
+        assertFalse(previewSameInput(photo, scene, 30, region, photo, scene.copy(contrast = 1.1f), 30, region))
+        assertFalse(previewSameInput(photo, scene, 30, region, photo, scene, 30, region.copy(overflowIds = listOf("extra"))))
+        assertTrue(previewAccepts(7, 7, true, false))
+        assertFalse(previewAccepts(7, 8, true, false))
+        assertFalse(previewAccepts(7, 7, false, false))
+        assertFalse(previewAccepts(7, 7, true, true))
     }
 
     @Test fun oldReversedAnchorsAndFixedLeft() {

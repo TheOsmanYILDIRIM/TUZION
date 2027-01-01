@@ -35,6 +35,8 @@ import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.mediacodec.MediaCodecSelector
 import androidx.media3.exoplayer.source.ProgressiveMediaSource
 import io.github.theosmanyildirim.tuzion.graphics.PhotoScene
+import io.github.theosmanyildirim.tuzion.regional.RegionRenderInput
+import io.github.theosmanyildirim.tuzion.regional.RegionStore
 import java.util.concurrent.Future
 import java.util.concurrent.LinkedBlockingQueue
 import java.util.concurrent.ThreadPoolExecutor
@@ -55,6 +57,15 @@ class TuzionWallpaperService : WallpaperService() {
         private val gate = RenderGate()
         private val decoder = ThreadPoolExecutor(1, 1, 0L, TimeUnit.MILLISECONDS,
             LinkedBlockingQueue(1))
+        private val regionWorker = ThreadPoolExecutor(1, 1, 0L, TimeUnit.MILLISECONDS,
+            LinkedBlockingQueue(1))
+        private var pendingRegion: Future<*>? = null
+        private var pendingRegionKey: RegionLoadKey? = null
+        private var completedRegionKey: RegionLoadKey? = null
+        private var loadedRegion: LoadedRegion? = null
+        private var regionLoadToken = 0L
+        private var actualRegionalAnimation = false
+        private val emptyRegion = RegionRenderInput()
         private lateinit var store: WallpaperSelection
         private var holder: SurfaceHolder? = null
         private var canvasSurface: Surface? = null
@@ -147,6 +158,7 @@ class TuzionWallpaperService : WallpaperService() {
             val detachedVideo = stopVideo(remember = true)
             val detached = releaseCanvas() && detachedVideo
             cancelPhoto()
+            cancelRegion()
             main.removeCallbacks(update)
             gate.surface(w > 0 && h > 0 && newHolder.surface.isValid)
             if (!detached) blockedEpoch = gate.generation
@@ -205,6 +217,16 @@ class TuzionWallpaperService : WallpaperService() {
             val next = store.read()
             if (selection != next) {
                 effectFailure = null
+                if (selection?.uri != next.uri || selection?.video != next.video ||
+                    selection?.regionToken != next.regionToken) {
+                    cancelRegion()
+                    completedRegionKey = null
+                    loadedRegion = null
+                    actualRegionalAnimation = false
+                    effectInput = null
+                    if (next.regionToken != null && next.uri == null)
+                        Log.w("TuzionWallpaper", "Regional source unavailable; Canvas fallback")
+                }
                 if (selection?.uri != next.uri || selection?.video != next.video) {
                     stopEffects()
                     stopVideo(remember = false)
@@ -230,8 +252,27 @@ class TuzionWallpaperService : WallpaperService() {
                 return
             }
             if (!stopVideo(remember = false) || !canDraw()) return
+            val regionKey = if (!next.video && uri != null)
+                next.regionToken?.let { RegionLoadKey(uri.toString(), it) } else null
+            if (regionKey != null && completedRegionKey != regionKey) {
+                // No stale draw or tick while immutable snapshot IO is pending.
+                effectInput = null
+                actualRegionalAnimation = false
+                if (pendingRegionKey != regionKey) {
+                    cancelRegion()
+                    loadRegionSnapshot(regionKey)
+                }
+                if (effects == null && dirty) drawStatic(next)
+                return
+            }
+            val region = if (regionKey != null) loadedRegion else null
+            val regional = region?.input ?: emptyRegion
+            val regionValid = regionKey == null || region != null
+            val scene = next.effectScene(offset)
+            val needsEffects = requiresGpu(scene, regional, regionValid)
             if (!next.video && uri != null) {
-                val key = PhotoKey(uri, width, height, !next.effects.effectsIdentity)
+                val key = PhotoKey(uri, width, height, needsEffects)
+                if (pendingKey != null && pendingKey != key) cancelPhoto()
                 if (completedKey != key && pendingKey != key) {
                     cancelPhoto()
                     // Keep the last decoded bitmap during a resize, but never across selection changes.
@@ -243,9 +284,14 @@ class TuzionWallpaperService : WallpaperService() {
                 bitmap = null
             }
             val image = bitmap
-            val scene = next.effectScene(offset)
-            val ready = uri != null && image != null && completedKey == PhotoKey(uri, width, height, true)
-            if (!next.video && !scene.effectsIdentity && effectFailure != next && ready && image != null) {
+            val ready = uri != null && image != null && completedKey == PhotoKey(uri, width, height, needsEffects)
+            val aspectValid = !ready || image == null || region == null ||
+                region.matchesPhoto(image.width, image.height)
+            if (!aspectValid && effectFailure != next) {
+                Log.w("TuzionWallpaper", "Regional source aspect differs from decoded photo; Canvas fallback")
+                effectFailure = next
+            }
+            if (!next.video && needsEffects && effectFailure != next && ready && image != null) {
                 if (effects == null && !releaseCanvas()) return
                 val output = holder?.surface ?: return
                 if (effects == null) {
@@ -262,7 +308,7 @@ class TuzionWallpaperService : WallpaperService() {
                     nextEffectAt = 0L
                     dirty = true
                 }
-                effectInput = EffectFrame(image, scene, next.fps)
+                effectInput = EffectFrame(image, scene, next.fps, regional)
                 scheduleEffect()
                 return
             }
@@ -273,8 +319,8 @@ class TuzionWallpaperService : WallpaperService() {
         private fun scheduleEffect() {
             main.removeCallbacks(effectTick)
             val input = effectInput ?: return
-            if (!shouldRenderEffect(canDraw(), effectInFlight, dirty, input.scene)) return
-            val at = if (input.scene.motionActive) maxOf(SystemClock.uptimeMillis(), nextEffectAt)
+            if (!shouldRenderEffect(canDraw(), effectInFlight, dirty, input.scene, actualRegionalAnimation)) return
+            val at = if (input.scene.motionActive || actualRegionalAnimation) maxOf(SystemClock.uptimeMillis(), nextEffectAt)
                 else SystemClock.uptimeMillis()
             main.postAtTime(effectTick, at)
         }
@@ -282,21 +328,25 @@ class TuzionWallpaperService : WallpaperService() {
         private fun renderEffectFrame() {
             val input = effectInput ?: return
             val session = effects ?: return
-            if (!shouldRenderEffect(canDraw(), effectInFlight, dirty, input.scene)) return
+            if (!shouldRenderEffect(canDraw(), effectInFlight, dirty, input.scene, actualRegionalAnimation)) return
             val epoch = gate.generation
+            val submittedSelection = selection
             effectInFlight = true
             dirty = false
             nextEffectAt = SystemClock.uptimeMillis() + frameIntervalMillis(input.fps)
-            session.render(input) { failure ->
+            session.render(input) { failure, regionalAnimation ->
                 if (effects === session && gate.accepts(epoch) && !session.stopping) {
                     effectInFlight = false
                     if (failure != null) {
                         Log.w("TuzionWallpaper", "GLES effects unavailable; Canvas fallback", failure)
-                        effectFailure = selection
+                        if (selection == submittedSelection) effectFailure = submittedSelection
                         stopEffects()
                         dirty = true
                         requestUpdate()
-                    } else scheduleEffect()
+                    } else {
+                        if (effectInput === input) actualRegionalAnimation = regionalAnimation
+                        scheduleEffect()
+                    }
                 }
             }
         }
@@ -304,6 +354,7 @@ class TuzionWallpaperService : WallpaperService() {
         private fun stopEffects(): Boolean {
             main.removeCallbacks(effectTick)
             effectInput = null
+            actualRegionalAnimation = false
             effectInFlight = false
             val session = effects ?: return true
             // Invalidate queued work immediately; wait briefly for the owner to detach.
@@ -312,6 +363,47 @@ class TuzionWallpaperService : WallpaperService() {
             effects = null
             dirty = true
             return true
+        }
+
+        private fun loadRegionSnapshot(key: RegionLoadKey) {
+            val epoch = gate.generation
+            val token = ++regionLoadToken
+            pendingRegionKey = key
+            pendingRegion = regionWorker.submit {
+                val loaded = try {
+                    loadRegion(RegionStore(filesDir), key)
+                } catch (failure: Exception) {
+                    // No URI/token or asset contents in diagnostics.
+                    Log.w("TuzionWallpaper", "Regional snapshot unavailable or unsupported; Canvas fallback: " +
+                        failure.javaClass.simpleName + " " + when (failure.message) {
+                            "Unsupported active regional layers" -> "overflow"
+                            "Invalid regional snapshot token" -> "invalid token"
+                            else -> "validation/read failure"
+                        })
+                    null
+                } catch (_: OutOfMemoryError) {
+                    Log.w("TuzionWallpaper", "Regional snapshot memory limit; Canvas fallback")
+                    null
+                }
+                main.post {
+                    if (acceptRegionResult(gate, epoch, token, regionLoadToken, pendingRegionKey, key)) {
+                        pendingRegion = null
+                        pendingRegionKey = null
+                        completedRegionKey = key
+                        loadedRegion = loaded
+                        dirty = true
+                        requestUpdate()
+                    }
+                }
+            }
+        }
+
+        private fun cancelRegion() {
+            regionLoadToken++
+            pendingRegion?.cancel(true)
+            pendingRegion = null
+            pendingRegionKey = null
+            regionWorker.purge()
         }
 
         private fun loadPhoto(key: PhotoKey) {
@@ -335,7 +427,7 @@ class TuzionWallpaperService : WallpaperService() {
                     null
                 }
                 main.post {
-                    if (token == decodeToken && gate.accepts(epoch) && canDraw() && pendingKey == key) {
+                    if (token == decodeToken && gate.accepts(epoch) && pendingKey == key) {
                         pending = null
                         pendingKey = null
                         completedKey = key
@@ -509,6 +601,7 @@ class TuzionWallpaperService : WallpaperService() {
             main.removeCallbacks(update)
             stopEffects()
             cancelPhoto()
+            cancelRegion()
             stopVideo(remember = true)
             releaseCanvas()
             dirty = true
@@ -530,6 +623,8 @@ class TuzionWallpaperService : WallpaperService() {
                 }
             }
             decoder.shutdownNow()
+            regionWorker.shutdownNow()
+            loadedRegion = null
             bitmap = null
             holder = null
             super.onDestroy()

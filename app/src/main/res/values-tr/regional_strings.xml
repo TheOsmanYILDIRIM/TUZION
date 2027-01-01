@@ -36,4 +36,5 @@
     <string name="regional_speed">Hız (UV/sn)</string>
     <string name="regional_lifetime">Yaşam süresi (sn)</string>
     <string name="regional_eyedropper">Kaynaktan renk al</string>
+    <string name="regional_not_rendered">Görüntülenmiyor</string>
 </resources>

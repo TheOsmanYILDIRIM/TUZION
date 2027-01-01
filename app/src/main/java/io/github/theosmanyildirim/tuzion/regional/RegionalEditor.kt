@@ -56,22 +56,32 @@ private fun overlay(mask: RegionMask): MaskOverlay {
 @Composable
 fun RegionalEditor(photo: Bitmap, project: RegionProject, onChange: (RegionProject) -> Unit,
                    modifier: Modifier = Modifier) {
-    key(project.sourceId,project.sourceWidth,project.sourceHeight) {
-        RegionalWorkspace(photo,project,onChange,modifier)
+    val history = remember(project.sourceId) { RegionHistory() }
+    RegionalEditor(photo, project, onChange, modifier, null, history, true, {})
+}
+
+/** Full bounded workspace, selected by the parent Motion/Particles tool. */
+@Composable
+internal fun RegionalEditor(photo: Bitmap, project: RegionProject, onChange: (RegionProject) -> Unit,
+    modifier: Modifier, preferredType: RegionType?, history: RegionHistory,
+    enabled: Boolean, onBusyChanged: (Boolean) -> Unit) {
+    key(project.sourceId, project.sourceWidth, project.sourceHeight, preferredType) {
+        RegionalWorkspace(photo, project, onChange, modifier, preferredType, history, enabled, onBusyChanged)
     }
 }
 
 @Composable
 private fun RegionalWorkspace(photo: Bitmap, project: RegionProject, onChange: (RegionProject) -> Unit,
-                              modifier: Modifier) {
+    modifier: Modifier, preferredType: RegionType?, history: RegionHistory, enabled: Boolean,
+    onBusyChanged: (Boolean) -> Unit) {
     val scope = rememberCoroutineScope()
     val latestProject by rememberUpdatedState(project)
     val changed by rememberUpdatedState(onChange)
-    val history = remember { RegionHistory() }
     var historyTick by remember { mutableIntStateOf(0) }
-    var selectedId by remember { mutableStateOf<String?>(project.layers.firstOrNull()?.id) }
-    val selected = project.layers.firstOrNull { it.id == selectedId } ?: project.layers.firstOrNull()
-    var panel by remember { mutableStateOf(ToolPanel.NONE) }
+    val matching = project.layers.filter { preferredType == null || it.type == preferredType }
+    var selectedId by remember { mutableStateOf<String?>(matching.firstOrNull()?.id) }
+    val selected = matching.firstOrNull { it.id == selectedId } ?: matching.firstOrNull()
+    var panel by remember { mutableStateOf(if (selected == null) ToolPanel.LAYERS else ToolPanel.NONE) }
     var brush by remember { mutableStateOf(RegionBrush()) }
     var showMask by remember { mutableStateOf(true) }
     var showArrow by remember { mutableStateOf(true) }
@@ -84,7 +94,9 @@ private fun RegionalWorkspace(photo: Bitmap, project: RegionProject, onChange: (
     val currentBrush by rememberUpdatedState(brush)
     val currentSelected by rememberUpdatedState(selected)
     val currentEyedrop by rememberUpdatedState(eyedrop)
-    val currentBusy by rememberUpdatedState(busy)
+    val currentBusy by rememberUpdatedState(busy || !enabled)
+    val busyCallback by rememberUpdatedState(onBusyChanged)
+    DisposableEffect(Unit) { onDispose { busyCallback(false) } }
     val photoImage = remember(photo) { if (photo.isRecycled) null else photo.asImageBitmap() }
     val aspectError = photoImage == null || photo.isRecycled || photo.width <= 0 || photo.height <= 0 ||
         abs(photo.width.toDouble()/photo.height - project.sourceWidth.toDouble()/project.sourceHeight) >
@@ -98,9 +110,9 @@ private fun RegionalWorkspace(photo: Bitmap, project: RegionProject, onChange: (
     val motionName = stringResource(R.string.regional_motion)
     val emitterName = stringResource(R.string.regional_emitter)
     val description = stringResource(R.string.regional_viewport)
-    val overflow = remember(project) { project.renderSelection().overflowIds }
+    val overflow = remember(project) { project.toRenderInput().overflowIds }
     fun update(layer: RegionLayer) {
-        if (!busy) changed(latestProject.replace(layer))
+        if (!busy && enabled) changed(latestProject.replace(layer))
     }
     fun commitMask(layer: RegionLayer, mask: RegionMask) {
         val latest = latestProject.layers.firstOrNull { it.id == layer.id && it.mask.revision == layer.mask.revision } ?: return
@@ -110,8 +122,9 @@ private fun RegionalWorkspace(photo: Bitmap, project: RegionProject, onChange: (
         changed(latestProject.replace(latest.copy(mask=mask)))
     }
     fun stroke(layer: RegionLayer, points: List<UV?>, style: RegionBrush, sampleColor: Boolean) {
-        if (busy || points.none { it != null }) return
+        if (busy || !enabled || points.none { it != null }) return
         busy = true
+        busyCallback(true)
         error = false
         scope.launch {
             try {
@@ -134,11 +147,13 @@ private fun RegionalWorkspace(photo: Bitmap, project: RegionProject, onChange: (
                 }
             } catch (e: CancellationException) { throw e }
             catch (_: Exception) { error = true }
-            finally { busy = false }
+            finally { busy = false; busyCallback(false) }
         }
     }
 
-    Column(modifier) {
+    BoxWithConstraints(modifier) {
+    val panelHeight = minOf(220.dp, maxHeight * .40f)
+    Column(Modifier.fillMaxSize()) {
         if (aspectError) {
             Box(Modifier.weight(1f).fillMaxWidth(),contentAlignment=Alignment.Center) {
                 Text(stringResource(R.string.regional_source_error))
@@ -159,7 +174,7 @@ private fun RegionalWorkspace(photo: Bitmap, project: RegionProject, onChange: (
                         val target = currentSelected
                         val style = currentBrush
                         val sampleColor = currentEyedrop
-                        val accepted = !currentBusy && target != null
+                        val accepted = !currentBusy && target != null && !aspectError
                         val path = ArrayList<UV?>()
                         var multiple = false
                         var cancelled = false
@@ -244,60 +259,62 @@ private fun RegionalWorkspace(photo: Bitmap, project: RegionProject, onChange: (
             for ((value,label) in listOf(ToolPanel.LAYERS to R.string.regional_layers,
                 ToolPanel.BRUSH to R.string.regional_brush,ToolPanel.PARAMETERS to R.string.regional_parameters)) {
                 FilterChip(panel == value,{ panel = if(panel==value) ToolPanel.NONE else value },
-                    label={ Text(stringResource(label)) },enabled=!busy)
+                    label={ Text(stringResource(label)) },enabled=!busy && enabled)
             }
-            FilterChip(showMask,{ showMask=!showMask },label={ Text(stringResource(R.string.regional_mask_overlay)) })
-            TextButton(onClick={
+            FilterChip(showMask,{ showMask=!showMask },label={ Text(stringResource(R.string.regional_mask_overlay)) },
+                enabled = enabled && !busy)
+            TextButton(enabled = enabled && !busy, onClick={
                 viewport=if(size.width>0&&size.height>0) RegionViewport(project.sourceWidth,project.sourceHeight,
                     size.width.toFloat(),size.height.toFloat()) else null
             }) { Text(stringResource(R.string.regional_fit)) }
             // Read tick to invalidate button enabled state after edits/undo/redo.
             val tick = historyTick
-            TextButton(enabled=!busy && tick>=0 && history.canUndo,onClick={
+            TextButton(enabled=!busy && enabled && tick>=0 && history.canUndo,onClick={
                 changed(history.undo(latestProject)); historyTick++
             }) { Text(stringResource(R.string.regional_undo)) }
-            TextButton(enabled=!busy && tick>=0 && history.canRedo,onClick={
+            TextButton(enabled=!busy && enabled && tick>=0 && history.canRedo,onClick={
                 changed(history.redo(latestProject)); historyTick++
             }) { Text(stringResource(R.string.regional_redo)) }
         }
         if (panel != ToolPanel.NONE) {
-            Column(Modifier.fillMaxWidth().heightIn(max=220.dp).verticalScroll(rememberScrollState())
+            Column(Modifier.fillMaxWidth().heightIn(max=panelHeight).verticalScroll(rememberScrollState())
                 .padding(horizontal=8.dp),verticalArrangement=Arrangement.spacedBy(2.dp)) {
                 when(panel) {
                     ToolPanel.LAYERS -> {
                         Row(horizontalArrangement=Arrangement.spacedBy(4.dp)) {
-                            TextButton(enabled=!busy && project.layers.size<MAX_REGIONS,onClick={
+                            if (preferredType != RegionType.EMITTER) TextButton(enabled=!busy && enabled && project.layers.size<MAX_REGIONS,onClick={
                                 val next=latestProject.add(motionName+" "+(latestProject.layers.size+1),RegionType.MOTION)
                                 selectedId=next.layers.last().id; changed(next); showMask=true
                             }) { Text(stringResource(R.string.regional_add_motion)) }
-                            TextButton(enabled=!busy && project.layers.size<MAX_REGIONS,onClick={
+                            if (preferredType != RegionType.MOTION) TextButton(enabled=!busy && enabled && project.layers.size<MAX_REGIONS,onClick={
                                 val next=latestProject.add(emitterName+" "+(latestProject.layers.size+1),RegionType.EMITTER)
                                 selectedId=next.layers.last().id; changed(next); showMask=true
                             }) { Text(stringResource(R.string.regional_add_emitter)) }
                         }
-                        for (layer in project.layers) {
+                        for (layer in matching) {
                             FilterChip(selected?.id==layer.id,{ selectedId=layer.id; eyedrop=false },
-                                label={ Text(layer.name+" · "+if(layer.type==RegionType.MOTION) motionName else emitterName) },
-                                enabled=!busy)
+                                label={ Text(layer.name + " · " + (if(layer.type==RegionType.MOTION) motionName else emitterName) +
+                                    (if (layer.id in overflow) " · " + stringResource(R.string.regional_not_rendered) else "")) },
+                                enabled=!busy && enabled)
                         }
                         selected?.let { layer ->
                             var name by remember(layer.id,layer.name) { mutableStateOf(layer.name) }
                             Row(verticalAlignment=Alignment.CenterVertically) {
                                 OutlinedTextField(name,{ name=it.take(64).filterNot { ch -> ch.isISOControl() } },
-                                    Modifier.weight(1f),enabled=!busy,singleLine=true,
+                                    Modifier.weight(1f),enabled=!busy && enabled,singleLine=true,
                                     label={ Text(stringResource(R.string.regional_name)) })
-                                TextButton(enabled=!busy && name.isNotBlank(),onClick={ update(layer.copy(name=name.trim())) }) {
+                                TextButton(enabled=!busy && enabled && name.isNotBlank(),onClick={ update(layer.copy(name=name.trim())) }) {
                                     Text(stringResource(R.string.regional_rename))
                                 }
                             }
                             Row(verticalAlignment=Alignment.CenterVertically) {
-                                Switch(layer.enabled,{ update(layer.copy(enabled=it)) },enabled=!busy)
+                                Switch(layer.enabled,{ update(layer.copy(enabled=it)) },enabled=!busy && enabled)
                                 Text(stringResource(R.string.regional_enabled))
                                 Spacer(Modifier.weight(1f))
-                                TextButton(enabled=!busy,onClick={
+                                if (preferredType == null) TextButton(enabled=!busy && enabled,onClick={
                                     update(layer.copy(type=if(layer.type==RegionType.MOTION) RegionType.EMITTER else RegionType.MOTION))
                                 }) { Text(stringResource(R.string.regional_switch_type)) }
-                                TextButton(enabled=!busy,onClick={
+                                TextButton(enabled=!busy && enabled,onClick={
                                     history.remove(layer.id); historyTick++; changed(latestProject.remove(layer.id))
                                     selectedId=null; eyedrop=false
                                 }) { Text(stringResource(R.string.regional_delete)) }
@@ -307,23 +324,23 @@ private fun RegionalWorkspace(photo: Bitmap, project: RegionProject, onChange: (
                     ToolPanel.BRUSH -> {
                         Row(verticalAlignment=Alignment.CenterVertically) {
                             FilterChip(!brush.erase,{ brush=brush.copy(erase=false); eyedrop=false; showMask=true },
-                                label={ Text(stringResource(R.string.regional_paint)) },enabled=!busy)
+                                label={ Text(stringResource(R.string.regional_paint)) },enabled=!busy && enabled)
                             FilterChip(brush.erase,{ brush=brush.copy(erase=true); eyedrop=false; showMask=true },
-                                label={ Text(stringResource(R.string.regional_erase)) },enabled=!busy)
-                            TextButton(enabled=!busy && selected!=null,onClick={
+                                label={ Text(stringResource(R.string.regional_erase)) },enabled=!busy && enabled)
+                            TextButton(enabled=!busy && enabled && selected!=null,onClick={
                                 selected?.let { l ->
                                     if (!l.mask.isEmpty) commitMask(l,RegionMask.empty(project.sourceWidth,project.sourceHeight))
                                 }
                             }) { Text(stringResource(R.string.regional_clear)) }
                         }
-                        RegionSlider(R.string.regional_radius,brush.radius,.005f.. .2f,!busy) { brush=brush.copy(radius=it) }
-                        RegionSlider(R.string.regional_strength,brush.strength,.01f..1f,!busy) { brush=brush.copy(strength=it) }
-                        RegionSlider(R.string.regional_hardness,brush.hardness,0f..1f,!busy) { brush=brush.copy(hardness=it) }
+                        RegionSlider(R.string.regional_radius,brush.radius,.005f.. .2f,!busy && enabled) { brush=brush.copy(radius=it) }
+                        RegionSlider(R.string.regional_strength,brush.strength,.01f..1f,!busy && enabled) { brush=brush.copy(strength=it) }
+                        RegionSlider(R.string.regional_hardness,brush.hardness,0f..1f,!busy && enabled) { brush=brush.copy(hardness=it) }
                     }
                     ToolPanel.PARAMETERS -> selected?.let { layer ->
                         val p = layer.params
                         val angle = atan2(p.directionY,p.directionX)*180f/PI.toFloat()
-                        RegionSlider(R.string.regional_direction,angle,-180f..180f,!busy) {
+                        RegionSlider(R.string.regional_direction,angle,-180f..180f,!busy && enabled) {
                             val rad=it*PI.toFloat()/180f
                             update(layer.copy(params=p.copy(directionX=cos(rad),directionY=sin(rad))))
                         }
@@ -331,17 +348,17 @@ private fun RegionalWorkspace(photo: Bitmap, project: RegionProject, onChange: (
                             Switch(showArrow,{ showArrow=it }); Text(stringResource(R.string.regional_arrow))
                         }
                         if(layer.type==RegionType.MOTION) {
-                            RegionSlider(R.string.regional_amplitude,p.amplitude,0f.. .02f,!busy) { update(layer.copy(params=p.copy(amplitude=it))) }
-                            RegionSlider(R.string.regional_period,p.periodSeconds,1f..16f,!busy) { update(layer.copy(params=p.copy(periodSeconds=it))) }
+                            RegionSlider(R.string.regional_amplitude,p.amplitude,0f.. .02f,!busy && enabled) { update(layer.copy(params=p.copy(amplitude=it))) }
+                            RegionSlider(R.string.regional_period,p.periodSeconds,1f..16f,!busy && enabled) { update(layer.copy(params=p.copy(periodSeconds=it))) }
                         } else {
-                            RegionSlider(R.string.regional_count,p.count.toFloat(),0f..256f,!busy) { update(layer.copy(params=p.copy(count=it.roundToInt()))) }
-                            RegionSlider(R.string.regional_opacity,p.opacity,0f..1f,!busy) { update(layer.copy(params=p.copy(opacity=it))) }
-                            RegionSlider(R.string.regional_particle_radius,p.radius,1f..12f,!busy) { update(layer.copy(params=p.copy(radius=it))) }
-                            RegionSlider(R.string.regional_speed,p.speed,0f.. .2f,!busy) { update(layer.copy(params=p.copy(speed=it))) }
-                            RegionSlider(R.string.regional_lifetime,p.lifetimeSeconds,.25f..16f,!busy) { update(layer.copy(params=p.copy(lifetimeSeconds=it))) }
+                            RegionSlider(R.string.regional_count,p.count.toFloat(),0f..256f,!busy && enabled) { update(layer.copy(params=p.copy(count=it.roundToInt()))) }
+                            RegionSlider(R.string.regional_opacity,p.opacity,0f..1f,!busy && enabled) { update(layer.copy(params=p.copy(opacity=it))) }
+                            RegionSlider(R.string.regional_particle_radius,p.radius,1f..12f,!busy && enabled) { update(layer.copy(params=p.copy(radius=it))) }
+                            RegionSlider(R.string.regional_speed,p.speed,0f.. .2f,!busy && enabled) { update(layer.copy(params=p.copy(speed=it))) }
+                            RegionSlider(R.string.regional_lifetime,p.lifetimeSeconds,.25f..16f,!busy && enabled) { update(layer.copy(params=p.copy(lifetimeSeconds=it))) }
                             Row(verticalAlignment=Alignment.CenterVertically) {
                                 Box(Modifier.size(24.dp).background(Color(p.colorArgb)))
-                                FilterChip(eyedrop,{ eyedrop=!eyedrop },label={ Text(stringResource(R.string.regional_eyedropper)) },enabled=!busy)
+                                FilterChip(eyedrop,{ eyedrop=!eyedrop },label={ Text(stringResource(R.string.regional_eyedropper)) },enabled=!busy && enabled)
                             }
                         }
                     }
@@ -349,6 +366,7 @@ private fun RegionalWorkspace(photo: Bitmap, project: RegionProject, onChange: (
                 }
             }
         }
+    }
     }
 }
 

@@ -39,6 +39,10 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.LifecycleOwner
 import androidx.lifecycle.findViewTreeLifecycleOwner
+import androidx.compose.ui.res.stringResource
+import io.github.theosmanyildirim.tuzion.R
+import io.github.theosmanyildirim.tuzion.regional.RegionRenderInput
+import io.github.theosmanyildirim.tuzion.regional.toOpaqueBitmap
 
 enum class LivePhotoPreviewStatus { PREPARING, RENDERED, UNAVAILABLE }
 
@@ -58,6 +62,23 @@ fun LivePhotoPreview(
     modifier: Modifier = Modifier,
     onStatus: (LivePhotoPreviewStatus) -> Unit = {},
 ) {
+    RegionalLivePhotoPreview(photo, scene, fps, RegionRenderInput(), modifier, onStatus)
+}
+
+/**
+ * Same single GLES host with source-local motion and emitter masks. Caller must submit the
+ * photo and its matching sourceId snapshot together; Bitmap alone carries no item identity.
+ * RENDERED describes the first supported motion/emitter pair; overflow is explicitly labeled.
+ */
+@Composable
+fun RegionalLivePhotoPreview(
+    photo: Bitmap,
+    scene: PhotoScene,
+    fps: Int,
+    regional: RegionRenderInput,
+    modifier: Modifier = Modifier,
+    onStatus: (LivePhotoPreviewStatus) -> Unit = {},
+) {
     var status by remember { mutableStateOf(LivePhotoPreviewStatus.PREPARING) }
     val callback by rememberUpdatedState(onStatus)
     val turkish = LocalConfiguration.current.locales[0].language == "tr"
@@ -72,7 +93,7 @@ fun LivePhotoPreview(
             modifier = Modifier.fillMaxSize(),
             onReset = null,
             onRelease = { it.dispose() },
-            update = { it.submit(photo, previewScene(scene), previewFps(fps)) },
+            update = { it.submit(photo, previewScene(scene), previewFps(fps), regional) },
         )
         if (status != LivePhotoPreviewStatus.RENDERED) {
             Box(
@@ -86,6 +107,14 @@ fun LivePhotoPreview(
                 }
                 Text(label, color = MaterialTheme.colorScheme.onSurface)
             }
+        } else if (regional.overflowIds.isNotEmpty()) {
+            Text(
+                stringResource(R.string.regional_overflow, regional.overflowIds.size),
+                modifier = Modifier.align(Alignment.BottomCenter)
+                    .background(MaterialTheme.colorScheme.surface),
+                color = MaterialTheme.colorScheme.onSurface,
+                style = MaterialTheme.typography.labelSmall,
+            )
         }
     }
 }
@@ -115,8 +144,8 @@ private class PreviewTextureView(
         isOpaque = true
     }
 
-    fun submit(photo: Bitmap, scene: PhotoScene, fps: Int) {
-        if (!disposed) worker.submit(photo, scene, fps)
+    fun submit(photo: Bitmap, scene: PhotoScene, fps: Int, regional: RegionRenderInput) {
+        if (!disposed) worker.submit(photo, scene, fps, regional)
     }
 
     override fun onAttachedToWindow() {
@@ -213,7 +242,9 @@ private class PreviewTextureView(
 }
 
 private data class PreviewTarget(val texture: SurfaceTexture, val generation: Long, val width: Int, val height: Int)
-private data class PreviewInput(val photo: Bitmap, val scene: PhotoScene, val fps: Int)
+private class PreviewInput(
+    val photo: Bitmap, val scene: PhotoScene, val fps: Int, val regional: RegionRenderInput,
+)
 private data class PreviewRequest(
     val serial: Long, val target: PreviewTarget?, val input: PreviewInput?,
     val visible: Boolean, val disposed: Boolean,
@@ -235,8 +266,6 @@ private class PreviewWorker(context: Context, private val callback: (LivePhotoPr
     private var terminated = false
     private val retired = ArrayDeque<SurfaceTexture>()
     private var reported = LivePhotoPreviewStatus.PREPARING
-    private var reportTarget: Long? = null
-    private var reportPhoto: Bitmap? = null
     private var pendingStatus: LivePhotoPreviewStatus? = null
     private val publish = Runnable {
         val value = synchronized(lock) {
@@ -255,6 +284,8 @@ private class PreviewWorker(context: Context, private val callback: (LivePhotoPr
     private var prepared: Bitmap? = null
     private var mask: Bitmap? = null
     private var uploadRevision = 0L
+    private var regionalUploadRevision = 0L
+    private val regionalCache = PreviewRegionalCache()
     private var uploadedPhoto: Bitmap? = null
     private var uploadedMask: Bitmap? = null
     private var submitted: PhotoScene? = null
@@ -272,12 +303,15 @@ private class PreviewWorker(context: Context, private val callback: (LivePhotoPr
         wakeLocked()
     }
 
-    fun submit(photo: Bitmap, scene: PhotoScene, fps: Int) = synchronized(lock) {
+    fun submit(photo: Bitmap, scene: PhotoScene, fps: Int, regional: RegionRenderInput) = synchronized(lock) {
         if (request.disposed) return@synchronized
         val old = request.input
-        if (old != null && old.photo === photo && old.scene == scene && old.fps == fps) return@synchronized
-        if (old?.photo !== photo) reportLocked(LivePhotoPreviewStatus.PREPARING)
-        changeLocked(request.copy(input = PreviewInput(photo, scene, fps)))
+        if (old != null && previewSameInput(old.photo, old.scene, old.fps, old.regional,
+                photo, scene, fps, regional)) return@synchronized
+        // Replace pending success for the old input even when the Bitmap itself did not change.
+        // The latest serial is the only request permitted to publish a rendered frame.
+        changeLocked(request.copy(input = PreviewInput(photo, scene, fps, regional)))
+        reportLocked(LivePhotoPreviewStatus.PREPARING)
     }
 
     fun visible(value: Boolean) = synchronized(lock) {
@@ -325,17 +359,15 @@ private class PreviewWorker(context: Context, private val callback: (LivePhotoPr
 
     private fun reportLocked(value: LivePhotoPreviewStatus) {
         if (request.disposed) return
-        if (reported == value && reportTarget == request.target?.generation && reportPhoto === request.input?.photo) return
+        if (reported == value) return
         reported = value
-        reportTarget = request.target?.generation
-        reportPhoto = request.input?.photo
         pendingStatus = value
         main.removeCallbacks(publish)
         main.post(publish)
     }
 
     private fun isCurrent(snapshot: PreviewRequest): Boolean = synchronized(lock) {
-        request.serial == snapshot.serial && request.visible && !request.disposed
+        previewAccepts(snapshot.serial, request.serial, request.visible, request.disposed)
     }
 
     private fun releaseSurface() {
@@ -349,6 +381,7 @@ private class PreviewWorker(context: Context, private val callback: (LivePhotoPr
             uploadedPhoto = null
             uploadedMask = null
             submitted = null
+            regionalCache.invalidate()
         }
     }
 
@@ -405,7 +438,6 @@ private class PreviewWorker(context: Context, private val callback: (LivePhotoPr
             recyclePrepared()
             synchronized(lock) {
                 drainRetiredLocked()
-                reportPhoto = null
                 terminated = true
                 handler.removeCallbacks(frame)
             }
@@ -455,22 +487,53 @@ private class PreviewWorker(context: Context, private val callback: (LivePhotoPr
                 check(engine.upload(target.generation, ++uploadRevision, photo, mask))
                 uploadedPhoto = photo
                 uploadedMask = mask
+                // Every photo/legacy-mask upload clears renderer-local masks.
+                regionalCache.invalidate()
             }
+            if (!isCurrent(snapshot)) return
             if (submitted != input.scene) {
                 check(engine.submit(target.generation, input.scene))
                 submitted = input.scene
             }
             if (!isCurrent(snapshot)) return
+            val regional = input.regional
+            require(regional.sourceId != null || (regional.motionMask == null && regional.emitterMask == null)) {
+                "Regional mask requires a source ID"
+            }
+            if (regionalCache.needsScene(regional.scene)) {
+                check(engine.submitRegional(target.generation, regional.scene))
+                regionalCache.markScene(regional.scene)
+            }
+            if (regionalCache.needsMasks(regional.maskKey)) {
+                // The renderer retains no Bitmap references. Convert only on revision changes.
+                var motionBitmap: Bitmap? = null
+                var emitterBitmap: Bitmap? = null
+                try {
+                    if (!isCurrent(snapshot)) return
+                    motionBitmap = regional.motionMask?.toOpaqueBitmap()
+                    if (!isCurrent(snapshot)) return
+                    emitterBitmap = regional.emitterMask?.toOpaqueBitmap()
+                    if (!isCurrent(snapshot)) return
+                    check(engine.uploadRegionalMasks(target.generation, ++regionalUploadRevision,
+                        motionBitmap, emitterBitmap))
+                    regionalCache.markMasks(regional.maskKey)
+                } finally {
+                    motionBitmap?.recycle()
+                    emitterBitmap?.recycle()
+                }
+            }
+            if (!isCurrent(snapshot)) return
+            val motion = previewMotion(input.scene, engine.regionalAnimationActive(target.generation))
             val presented = engine.draw(target.generation, SystemClock.elapsedRealtimeNanos())
             synchronized(lock) {
-                if (request.serial != snapshot.serial || request.disposed || !request.visible) return
+                if (!previewAccepts(snapshot.serial, request.serial, request.visible, request.disposed)) return
                 if (presented) {
                     missed = 0
                     reportLocked(LivePhotoPreviewStatus.RENDERED)
                 } else if (missed >= 3) {
                     reportLocked(LivePhotoPreviewStatus.UNAVAILABLE)
                 }
-                val delay = previewNextDelay(gateOpen, previewMotion(input.scene), presented, missed,
+                val delay = previewNextDelay(gateOpen, motion, presented, missed,
                     input.fps, SystemClock.uptimeMillis() - start)
                 if (!presented) missed++
                 if (delay != null) handler.postDelayed(frame, delay)
@@ -492,7 +555,7 @@ private class PreviewWorker(context: Context, private val callback: (LivePhotoPr
         renderer = null
         recyclePrepared()
         synchronized(lock) {
-            if (request.serial == snapshot.serial && !request.disposed) {
+            if (previewAccepts(snapshot.serial, request.serial, request.visible, request.disposed)) {
                 reportLocked(LivePhotoPreviewStatus.UNAVAILABLE)
             }
         }
