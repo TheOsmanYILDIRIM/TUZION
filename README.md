@@ -64,3 +64,10 @@ Dependency direction: :app -> :core:domain (pure Kotlin/JVM, no Android or rende
 | P2 | More complex effects and automation, safe declarative pack evolution, restricted shaders after review, optional Rust acceleration if measured, Blood experiment only after parity/toolchain/device gates, Vulkan/wgpu only if justified. |
 
 Research evidence: issues #1–#3; assigned foundation #4. No feature is considered implemented merely because listed here.
+
+
+## Fast update and verification policy (2027-01-01)
+
+Routine PR changes run the complete existing JVM/app unit tests, lint, wrapper/SDK integrity checks and debug build. The main-branch signed workflow independently runs the same tests/lint and builds, aligns, signs and verifies the release APK with the existing permanent certificate and increasing versionCode. No redundant automatic debug build on main; no alternative application ID or development signing identity is distributed. Install the signed update directly over the existing app. Gradle dependency caches speed repeat jobs; signing secrets and signed output are not cached.
+
+Emulator smoke is opt-in: request the `emulator` PR label for critical rendering/lifecycle changes or dispatch Android foundation CI with `run_emulator=true` and the appropriate suite. Its dependent reusable job downloads the same run's already verified debug APK, checks source commit/run provenance and SHA256 before installing, and never invokes Gradle. All existing smoke suites and assertions remain available; the default is the unified editor suite. Rerun a failed emulator job without rebuilding successful upstream jobs. These internal debug APKs are never user updates. Emulator failures must be recorded, not presented as passes; distinguish test harness failures from app defects. Routine signed updates may be delivered for the user's manual phone visual/usability check once mandatory technical checks pass. Real phone visual approval, FPS/power and full emulator regression remain separate, explicitly unverified until performed. No weakening of required test, lint, package, version or signing checks.

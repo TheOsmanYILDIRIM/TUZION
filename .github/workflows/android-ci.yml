@@ -2,10 +2,21 @@ name: Android foundation CI
 
 on:
   push:
-    branches: [main, wave2/android-foundation]
+    branches: [wave2/android-foundation]
   pull_request:
     branches: [main]
+    types: [opened, synchronize, reopened, labeled]
   workflow_dispatch:
+    inputs:
+      run_emulator:
+        description: Run optional emulator smoke after verified APK build
+        type: boolean
+        default: false
+      emulator_suite:
+        description: Smoke suite matching the checked-out source
+        type: choice
+        options: [unified, regional, effects, framing, foundation]
+        default: unified
 
 permissions:
   contents: read
@@ -30,6 +41,7 @@ jobs:
         with:
           distribution: temurin
           java-version: '17'
+          cache: gradle
       - name: Install verified Android command-line tools and SDK packages
         shell: bash
         run: |
@@ -75,3 +87,10 @@ jobs:
             core/domain/build/reports/tests/
           if-no-files-found: warn
           retention-days: 7
+
+  emulator:
+    needs: verify
+    if: (github.event_name == 'workflow_dispatch' && inputs.run_emulator) || (github.event_name == 'pull_request' && contains(github.event.pull_request.labels.*.name, 'emulator'))
+    uses: ./.github/workflows/wave3-emulator-smoke.yml
+    with:
+      suite: ${{ inputs.emulator_suite || 'unified' }}

@@ -1,7 +1,10 @@
-name: Wave 3 Android emulator smoke
+name: Android emulator smoke (opt-in)
 on:
-  push:
-    branches: [wave3/integration-review, fix/phone-framing-apply, wave4/integration-review, wave5/integration-review, wave5c/integration-review]
+  workflow_call:
+    inputs:
+      suite:
+        type: string
+        required: true
 permissions:
   contents: read
 jobs:
@@ -46,8 +49,21 @@ jobs:
           echo "$(dirname "$tool")" >> "$GITHUB_PATH"
           echo "$sdk/platform-tools" >> "$GITHUB_PATH"
           echo "$sdk/emulator" >> "$GITHUB_PATH"
-      - name: Compile, test, lint and assemble debug APK
-        run: ./gradlew --no-daemon --stacktrace :core:domain:test :app:testDebugUnitTest :app:lintDebug :app:assembleDebug
+      - name: Download the exact verified APK from this CI run
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: tuzion-debug-${{ github.sha }}
+          path: ci-output/
+      - name: Verify downloaded APK and source provenance before installation
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          cd ci-output
+          test -s app-debug.apk
+          grep -Fx "commit=$GITHUB_SHA" provenance.txt
+          grep -Fx "run=$GITHUB_RUN_ID" provenance.txt
+          sha256sum --check --strict SHA256SUMS
       - name: Prepare Android emulator
         shell: bash
         run: |
@@ -70,13 +86,15 @@ jobs:
           "$tools_dir/avdmanager" list avd | tee smoke-output/avds.txt
           test -f "$ANDROID_AVD_HOME/tuzion-review.avd/config.ini"
       - name: Install required pixel comparison utility
-        if: github.ref_name == 'wave4/integration-review' || github.ref_name == 'wave5/integration-review' || github.ref_name == 'wave5c/integration-review'
+        if: inputs.suite == 'unified' || inputs.suite == 'regional' || inputs.suite == 'effects'
         run: |
           sudo apt-get update
           sudo apt-get install -y imagemagick
           command -v convert
       - name: Start emulator and capture actual app and wallpaper preview
         shell: bash
+        env:
+          SMOKE_SUITE: ${{ inputs.suite }}
         run: |
           set -euo pipefail
           mkdir -p smoke-output
@@ -113,7 +131,7 @@ jobs:
           adb shell settings put global window_animation_scale 0
           adb shell settings put global transition_animation_scale 0
           adb shell settings put global animator_duration_scale 0
-          adb install -r app/build/outputs/apk/debug/app-debug.apk
+          adb install -r ci-output/app-debug.apk
           package=io.github.theosmanyildirim.tuzion
           adb shell cmd uimode night no
           adb shell am start -W -n "$package/.MainActivity" | tee smoke-output/launch-light.txt
@@ -143,18 +161,17 @@ jobs:
           adb shell pidof "$package"
           adb shell input keyevent 4
           sleep 2
-          if [[ "$GITHUB_REF_NAME" == "fix/phone-framing-apply" ]]; then
-            python3 scripts/phone-framing-smoke.py
-          elif [[ "$GITHUB_REF_NAME" == "wave4/integration-review" ]]; then
-            python3 scripts/effects-smoke.py
-          elif [[ "$GITHUB_REF_NAME" == "wave5/integration-review" ]]; then
-            python3 scripts/regional-smoke.py
-          elif [[ "$GITHUB_REF_NAME" == "wave5c/integration-review" ]]; then
-            python3 scripts/unified-editor-smoke.py
-          fi
+          case "$SMOKE_SUITE" in
+            framing) python3 scripts/phone-framing-smoke.py ;;
+            effects) python3 scripts/effects-smoke.py ;;
+            regional) python3 scripts/regional-smoke.py ;;
+            unified) python3 scripts/unified-editor-smoke.py ;;
+            foundation) ;;
+            *) echo "Unknown smoke suite" >&2; exit 1 ;;
+          esac
           adb logcat -d -b crash > smoke-output/crash.log
           if grep -F "Process: $package," smoke-output/crash.log; then exit 1; fi
-          sha256sum app/build/outputs/apk/debug/app-debug.apk > smoke-output/apk-sha256.txt
+          sha256sum ci-output/app-debug.apk > smoke-output/apk-sha256.txt
           printf 'commit=%s\nrun=%s\n' "$GITHUB_SHA" "$GITHUB_RUN_ID" > smoke-output/provenance.txt
           # Supplemental small screenshots in logs for review if artifact retrieval is unavailable.
           if command -v convert >/dev/null; then
