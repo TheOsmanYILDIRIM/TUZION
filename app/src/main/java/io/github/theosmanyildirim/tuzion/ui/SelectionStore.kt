@@ -19,12 +19,14 @@ import kotlinx.coroutines.withContext
 
 internal data class LocalItem(
     val uri: String, val name: String, val kind: String,
-    val start: Float = .5f, val end: Float = .5f, val y: Float = .5f, val fps: Int = 30
+    val start: Float = .5f, val end: Float = .5f, val y: Float = .5f, val fps: Int = 30,
+    val effects: PhotoEffects = PhotoEffects()
 ) {
     fun normalized(): LocalItem {
         val (left, right) = pageAnchors(start, end)
         return copy(start = left, end = right, y = anchor(y),
-            fps = fps.takeIf { it in listOf(15, 30, 60) } ?: 30)
+            fps = fps.takeIf { it in listOf(15, 30, 60) } ?: 30,
+            effects = if (kind == "photo") effects.normalized() else PhotoEffects())
     }
     companion object {
         fun anchor(v: Float) = if (v.isFinite()) v.coerceIn(0f, 1f) else .5f
@@ -52,20 +54,29 @@ internal class SelectionStore(context: Context) {
             if (Uri.parse(uri).scheme != "content" || kind !in listOf("photo", "video")) null
             else LocalItem(uri, v.optString("name"), kind, v.optDouble("start", .5).toFloat(),
                 v.optDouble("end", .5).toFloat(), v.optDouble("y", .5).toFloat(),
-                v.optInt("fps", 30)).normalized()
-        }.distinctBy { it.uri }
+                v.optInt("fps", 30), PhotoEffects.read { key -> v.opt(key) }).normalized()
+        }.distinctBy { it.uri }.map { item ->
+            // A persisted draft is the latest selected photo snapshot; legacy preferences
+            // without effect keys leave the library record intact.
+            val prefs = selection.all
+            if (item.kind == "photo" && prefs["draft_uri"] == item.uri &&
+                prefs["draft_kind"] == "photo" && prefs.keys.any { it.startsWith("draft_fx_") })
+                item.copy(effects = PhotoEffects.read("draft_") { prefs[it] }) else item
+        }
     } catch (_: Exception) { emptyList() }
 
     fun draftUri(): String? = selection.getString("draft_uri", null)
     fun activeUri(): String? = selection.getString("active_uri", null)
     fun activeMatches(item: LocalItem): Boolean {
         val n = item.normalized()
+        val prefs = selection.all
         return try {
             activeUri() == n.uri && selection.getString("active_kind", null) == n.kind &&
                 selection.getFloat("active_start_x", .5f) == n.start &&
                 selection.getFloat("active_end_x", .5f) == n.end &&
                 selection.getFloat("active_anchor_y", .5f) == n.y &&
-                selection.getInt("active_fps", 30) == n.fps
+                selection.getInt("active_fps", 30) == n.fps &&
+                (n.kind != "photo" || PhotoEffects.read("active_") { prefs[it] } == n.effects)
         } catch (_: ClassCastException) { false }
     }
     fun theme(): String = library.getString("theme", "system") ?: "system"
@@ -75,9 +86,11 @@ internal class SelectionStore(context: Context) {
         val array = JSONArray()
         items.take(limit).forEach { raw ->
             val item = raw.normalized()
-            array.put(JSONObject().put("uri", item.uri).put("name", item.name).put("kind", item.kind)
+            val record = JSONObject().put("uri", item.uri).put("name", item.name).put("kind", item.kind)
                 .put("start", item.start.toDouble()).put("end", item.end.toDouble())
-                .put("y", item.y.toDouble()).put("fps", item.fps))
+                .put("y", item.y.toDouble()).put("fps", item.fps)
+            item.effects.values().forEach { (key, value) -> record.put(key, value) }
+            array.put(record)
         }
         library.edit().putString("items", array.toString()).apply()
     }
@@ -86,7 +99,15 @@ internal class SelectionStore(context: Context) {
         return selection.edit().putString(prefix + "uri", item.uri)
             .putString(prefix + "kind", item.kind).putFloat(prefix + "start_x", item.start)
             .putFloat(prefix + "end_x", item.end).putFloat(prefix + "anchor_y", item.y)
-            .putInt(prefix + "fps", item.fps)
+            .putInt(prefix + "fps", item.fps).apply {
+                item.effects.values(prefix).forEach { (key, value) ->
+                    when (value) {
+                        is Float -> putFloat(key, value)
+                        is Int -> putInt(key, value)
+                        else -> error("Unexpected effect parameter type")
+                    }
+                }
+            }
     }
     fun saveDraft(item: LocalItem, items: List<LocalItem>) {
         writeList(items)
