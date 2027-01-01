@@ -47,6 +47,27 @@ class RegionRenderInputTest {
         assertNotEquals(full.layerScenes,edited.layerScenes)
     }
 
+    @Test fun falloffOnlyInvalidatesChangedLayerAcrossEightLayers() {
+        val raw = RegionMask.fromWeights(32,32,ByteArray(1024) { if (it % 32 in 8..22) -1 else 0 })
+        val layers = List(8) { i -> RegionLayer(name="Layer $i",type=if(i%2==0) RegionType.MOTION else RegionType.EMITTER,mask=raw) }
+        val p=RegionProject("item",32,32,layers)
+        val before=p.toRenderInput()
+        for (index in listOf(0,1)) {
+            val l=layers[index]
+            val after=p.replace(l.copy(params=l.params.copy(edgeSoftness=.07f,spread=.04f))).toRenderInput()
+            assertEquals(8,after.renderLayers.size)
+            assertEquals(setOf(l.id), before.layerMaskKey.revisions.keys.filter {
+                before.layerMaskKey.revisions[it] != after.layerMaskKey.revisions[it]
+            }.toSet())
+            assertEquals(raw.revision,after.renderLayers[index].mask.revision)
+            assertEquals(.07f,after.renderLayers[index].edgeSoftness,0f)
+            assertEquals(.04f,after.renderLayers[index].spread,0f)
+            assertEquals(before.layerScenes,after.layerScenes)
+        }
+        assertEquals(before.layerMaskKey,p.withLayers(layers.reversed()).toRenderInput().layerMaskKey)
+        assertEquals(before.layerMaskKey,p.replace(layers[0].copy(params=layers[0].params.copy(amplitude=.012f))).toRenderInput().layerMaskKey)
+    }
+
     @Test fun emptyDisabledOrTransparentDoNotAnimate() {
         val mask = RegionMask.fromWeights(2, 2, byteArrayOf(0, 0, -1, 0))
         val zeroDirection = RegionLayer(name = "Zero", type = RegionType.MOTION, mask = mask,

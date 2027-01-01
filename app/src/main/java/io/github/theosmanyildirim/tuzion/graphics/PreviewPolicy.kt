@@ -24,7 +24,7 @@ internal fun previewScene(scene: PhotoScene): PhotoScene {
 internal fun previewFps(fps: Int): Int = when (fps) { 15, 30, 60 -> fps; else -> 30 }
 internal fun previewFramePeriodMs(fps: Int): Long = (1000L + previewFps(fps) - 1) / previewFps(fps)
 internal fun previewMotion(scene: PhotoScene, regionalAnimationActive: Boolean = false): Boolean =
-    scene.windAmplitude > 0f || scene.dustActive || regionalAnimationActive
+    regionalAnimationActive
 
 internal fun previewAccepts(serial: Long, latestSerial: Long, visible: Boolean, disposed: Boolean): Boolean =
     serial == latestSerial && visible && !disposed
@@ -57,7 +57,18 @@ internal class PreviewRegionalCache {
         return next.revisions.filter { (id, revision) -> previous.revisions[id] == revision }.keys
     }
     fun markLayerMasks(next: RegionRenderInput.LayerMaskKey) { layerKey = next }
-    fun markLayerScene(next: List<RegionalLayerScene>) { layerScene = next }
+    fun markLayerScene(next: List<RegionalLayerScene>) {
+        layerScene = next
+        // submitRegionalLayers deletes removed/type-changed GPU masks immediately,
+        // even if a subsequent epoch change cancels bitmap upload. Never retain
+        // a mask that was deleted by an interrupted scene transition.
+        val types = next.associate { it.id to (it.motion != null) }
+        layerKey = layerKey?.let { previous ->
+            previous.copy(revisions = previous.revisions.filter { (id, revision) ->
+                types[id] == revision.motion
+            })
+        }
+    }
     fun invalidate() { key = null; scene = null; layerKey = null; layerScene = null }
 }
 
@@ -117,3 +128,8 @@ internal class PreviewFrameQueue {
     }
     fun take() { due = Long.MAX_VALUE }
 }
+
+/** Rebuild only the EGL producer after a hidden interval, including coalesced hide/show. */
+internal fun previewProducerNeedsReset(attachedEpoch: Long?, requestedEpoch: Long,
+    visible: Boolean, disposed: Boolean): Boolean =
+    !visible || disposed || (attachedEpoch != null && attachedEpoch != requestedEpoch)

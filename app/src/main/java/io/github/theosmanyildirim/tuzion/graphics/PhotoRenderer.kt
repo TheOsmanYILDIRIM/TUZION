@@ -93,13 +93,8 @@ class PhotoRenderer(private val assets: AssetManager) : AutoCloseable {
     private val layerSamplerNames = List(MAX_REGIONAL_LAYERS) { "uLayerMask$it" }
     private var cachedCrop: CropRect? = null
     private var photoProgram: Program? = null
-    private var dustProgram: Program? = null
     private var vao = 0
-    private var dustVao = 0
-    private var dustVbo = 0
-    private var uploadedDustSeed: Int? = null
     private var photoTexture = 0
-    private var maskTexture = 0
     private var photoWidth = 0
     private var photoHeight = 0
     private var uploadRevision = -1L
@@ -154,16 +149,14 @@ class PhotoRenderer(private val assets: AssetManager) : AutoCloseable {
             maxTextureSize = minOf(query[0], 4096)
             if (maxTextureSize <= 0) throw RendererFailure("No supported texture size")
             GL.glGetIntegerv(GL.GL_MAX_TEXTURE_IMAGE_UNITS, query, 0)
-            if (query[0] < 3 + MAX_REGIONAL_LAYERS)
-                throw RendererFailure("Regional stack needs 11 fragment texture units; device exposes ${query[0]}")
+            if (query[0] < 2 + MAX_REGIONAL_LAYERS)
+                throw RendererFailure("Regional stack needs 10 fragment texture units; device exposes ${query[0]}")
             GL.glGenVertexArrays(1, query, 0)
             vao = query[0]
             if (vao == 0) throw RendererFailure("No vertex array")
             GL.glBindVertexArray(vao)
-            photoProgram = program("photo", listOf("uPhoto", "uMask", "uCrop", "uTexel", "uWind",
-                "uPhase", "uExposure", "uSaturation", "uVignette", "uGrade", "uRegionalMask", "uRegionalWind",
+            photoProgram = program("photo", listOf("uPhoto", "uCrop", "uExposure", "uSaturation", "uVignette", "uGrade", "uRegionalMask", "uRegionalWind",
                 "uLayerWind[0]", "uLayerCount") + layerSamplerNames)
-            dustProgram = program("dust", listOf("uPhase", "uViewport", "uRadius", "uOpacity"))
             regionalProgram = program("regional_dust", listOf("uPhase", "uCrop", "uViewport", "uMotion", "uRadius", "uColor"))
             GL.glDisable(GL.GL_DEPTH_TEST)
             GL.glDisable(GL.GL_CULL_FACE)
@@ -299,7 +292,7 @@ class PhotoRenderer(private val assets: AssetManager) : AutoCloseable {
         uploadRegionalLayerMasks(generation, revision, masks, emptySet())
 
     /** Incremental replacement: retain only explicitly named unchanged IDs; other omissions clear.
-     * Host must invalidate retained IDs after source/legacy-mask upload or type change.
+     * Host must invalidate retained IDs after source photo upload or type change.
      */
     fun uploadRegionalLayerMasks(generation: Long, revision: Long, masks: Map<String, Bitmap>,
                                  retain: Set<String>): Boolean {
@@ -382,36 +375,23 @@ class PhotoRenderer(private val assets: AssetManager) : AutoCloseable {
     }
 
     /**
-     * Synchronous upload; caller keeps both bitmaps live and immutable until return.
-     * Software ARGB_8888, sRGB, opaque photo and optional opaque grayscale red-channel mask.
-     * Caller normalizes EXIF/color and flattens alpha before passing. Revision covers BOTH assets;
+     * Synchronous upload; caller keeps the photo live and immutable until return.
+     * Software ARGB_8888, sRGB, opaque photo.
+     * Caller normalizes EXIF/color and flattens alpha before passing. Revision identifies the photo;
      * equal revision is a no-op, older revision rejected. After reattach upload again.
      * Never silently rescale an oversized source. No persistent CPU copy.
      */
-    fun upload(generation: Long, revision: Long, photo: Bitmap, mask: Bitmap? = null): Boolean {
+    fun upload(generation: Long, revision: Long, photo: Bitmap): Boolean {
         if (!active(generation)) return false
         require(revision >= 0)
         if (revision < uploadRevision) return false
         if (revision == uploadRevision) return true
         validateBitmap(photo)
-        if (mask != null) {
-            validateBitmap(mask)
-            require(mask.width == photo.width && mask.height == photo.height) { "Mask must match source dimensions" }
-        }
         return gpu {
             makeCurrent()
             val nextPhoto = texture(photo)
-            var nextMask = 0
-            try {
-                if (mask != null) nextMask = texture(mask)
-            } catch (e: Exception) {
-                deleteTexture(nextPhoto)
-                throw e
-            }
             deleteTexture(photoTexture)
-            deleteTexture(maskTexture)
             photoTexture = nextPhoto
-            maskTexture = nextMask
             photoWidth = photo.width
             photoHeight = photo.height
             uploadRevision = revision
@@ -426,7 +406,6 @@ class PhotoRenderer(private val assets: AssetManager) : AutoCloseable {
     fun draw(generation: Long, monotonicNanos: Long): Boolean {
         if (!active(generation) || photoTexture == 0) return false
         require(monotonicNanos >= 0 && monotonicNanos >= lastTime) { "Nonmonotonic frame time" }
-        check(scene.windAmplitude == 0f || maskTexture != 0) { "Enabled wind requires a mask" }
         return gpu {
             makeCurrent()
             // Some TextureView EGL implementations keep the dequeued back buffer's old
@@ -456,20 +435,14 @@ class PhotoRenderer(private val assets: AssetManager) : AutoCloseable {
             GL.glActiveTexture(GL.GL_TEXTURE0)
             GL.glBindTexture(GL.GL_TEXTURE_2D, photoTexture)
             GL.glUniform1i(p["uPhoto"], 0)
-            GL.glActiveTexture(GL.GL_TEXTURE1)
-            GL.glBindTexture(GL.GL_TEXTURE_2D, if (maskTexture != 0) maskTexture else photoTexture)
-            GL.glUniform1i(p["uMask"], 1)
             GL.glUniform4f(p["uCrop"], crop.x, crop.y, crop.width, crop.height)
-            GL.glUniform2f(p["uTexel"], 1f / photoWidth, 1f / photoHeight)
-            GL.glUniform1f(p["uWind"], scene.windAmplitude)
-            GL.glUniform1f(p["uPhase"], loopPhase(monotonicNanos, scene.windPeriodNanos))
             GL.glUniform1f(p["uExposure"], scene.exposure)
             GL.glUniform1f(p["uSaturation"], scene.saturation)
             GL.glUniform1f(p["uVignette"], scene.vignette)
             GL.glUniform4f(p["uGrade"], scene.contrast, scene.temperature, scene.shadows, scene.highlights)
-            GL.glActiveTexture(GL.GL_TEXTURE2)
+            GL.glActiveTexture(GL.GL_TEXTURE1)
             GL.glBindTexture(GL.GL_TEXTURE_2D, if (regionalMaskTexture != 0) regionalMaskTexture else photoTexture)
-            GL.glUniform1i(p["uRegionalMask"], 2)
+            GL.glUniform1i(p["uRegionalMask"], 1)
             val motion = regional.motion
             if (motion != null && regional.motionActive(motionMaskNonempty)) {
                 GL.glUniform4f(p["uRegionalWind"], motion.directionX, motion.directionY, motion.amplitude,
@@ -477,10 +450,10 @@ class PhotoRenderer(private val assets: AssetManager) : AutoCloseable {
             } else GL.glUniform4f(p["uRegionalWind"], 0f, 0f, 0f, 0f)
             GL.glUniform1i(p["uLayerCount"], motions.size)
             for (i in 0 until MAX_REGIONAL_LAYERS) {
-                GL.glActiveTexture(GL.GL_TEXTURE3 + i)
+                GL.glActiveTexture(GL.GL_TEXTURE2 + i)
                 val draw = if (i < motions.size) motions[i] else null
                 GL.glBindTexture(GL.GL_TEXTURE_2D, draw?.texture ?: photoTexture)
-                GL.glUniform1i(p[layerSamplerNames[i]], 3 + i)
+                GL.glUniform1i(p[layerSamplerNames[i]], 2 + i)
                 if (draw != null) {
                     val m = draw.motion
                     layerWind[i * 4] = m.directionX
@@ -491,21 +464,6 @@ class PhotoRenderer(private val assets: AssetManager) : AutoCloseable {
             }
             if (motions.isNotEmpty()) GL.glUniform4fv(p["uLayerWind[0]"], motions.size, layerWind, 0)
             GL.glDrawArrays(GL.GL_TRIANGLE_STRIP, 0, 4)
-            if (scene.dustActive) {
-                val d = checkNotNull(dustProgram)
-                GL.glUseProgram(d.handle)
-                prepareDustGeometry(scene.dustSeed)
-                GL.glBindVertexArray(dustVao)
-                GL.glUniform1f(d["uPhase"], loopPhase(monotonicNanos, 8_000_000_000L))
-                GL.glUniform2f(d["uViewport"], width.toFloat(), height.toFloat())
-                GL.glUniform1f(d["uRadius"], scene.dustRadius)
-                GL.glUniform1f(d["uOpacity"], scene.dustOpacity)
-                GL.glEnable(GL.GL_BLEND)
-                GL.glBlendFunc(GL.GL_ONE, GL.GL_ONE_MINUS_SRC_ALPHA)
-                // One batched draw from immutable per-seed vertex data.
-                GL.glDrawArrays(GL.GL_TRIANGLES, 0, scene.dustCount * 6)
-                GL.glDisable(GL.GL_BLEND)
-            }
             val emitter = regional.emitter
             val weights = emitterWeights
             if (emitter != null && weights != null && regional.emitterActive(weights.total > 0))
@@ -532,44 +490,6 @@ class PhotoRenderer(private val assets: AssetManager) : AutoCloseable {
         if (closed) return
         releaseAttachment()
         closed = true
-    }
-
-    /** 256 quads, six vertices each, 36 KiB; uploaded once per seed/context.
-     * No CPU particle motion, per-frame allocations, or per-frame buffer updates.
-     */
-    private fun prepareDustGeometry(seed: Int) {
-        if (uploadedDustSeed == seed) return
-        if (dustVao == 0) {
-            GL.glGenVertexArrays(1, query, 0)
-            dustVao = query[0]
-            GL.glGenBuffers(1, query, 0)
-            dustVbo = query[0]
-            if (dustVao == 0 || dustVbo == 0) throw RendererFailure("Dust buffer allocation failed")
-        }
-        val bytes = ByteBuffer.allocateDirect(256 * 6 * 6 * 4).order(ByteOrder.nativeOrder())
-        val vertices = bytes.asFloatBuffer()
-        for (i in 0 until 256) {
-            val x = dustUnit(seed, i, 0)
-            val phase = dustUnit(seed, i, 1)
-            val drift = dustUnit(seed, i, 2)
-            val radius = dustUnit(seed, i, 3)
-            for (corner in 0 until 6) {
-                vertices.put(x).put(phase).put(drift).put(radius)
-                vertices.put(if (corner == 1 || corner == 3 || corner == 5) 1f else -1f)
-                vertices.put(if (corner == 2 || corner == 4 || corner == 5) 1f else -1f)
-            }
-        }
-        vertices.flip()
-        GL.glBindVertexArray(dustVao)
-        GL.glBindBuffer(GL.GL_ARRAY_BUFFER, dustVbo)
-        GL.glBufferData(GL.GL_ARRAY_BUFFER, bytes.capacity(), vertices, GL.GL_STATIC_DRAW)
-        GL.glEnableVertexAttribArray(0)
-        GL.glVertexAttribPointer(0, 4, GL.GL_FLOAT, false, 24, 0)
-        GL.glEnableVertexAttribArray(1)
-        GL.glVertexAttribPointer(1, 2, GL.GL_FLOAT, false, 24, 16)
-        GL.glBindBuffer(GL.GL_ARRAY_BUFFER, 0)
-        checkGl("dust geometry upload")
-        uploadedDustSeed = seed
     }
 
     private fun drawRegionalEmitter(emitter: RegionalEmitter, weights: EmitterWeights,
@@ -765,13 +685,8 @@ class PhotoRenderer(private val assets: AssetManager) : AutoCloseable {
         windowConfig = null
         resizeRebindPending = false
         vao = 0
-        dustVao = 0
-        dustVbo = 0
-        uploadedDustSeed = null
         photoProgram = null
-        dustProgram = null
         photoTexture = 0
-        maskTexture = 0
         photoWidth = 0
         photoHeight = 0
         uploadRevision = -1L

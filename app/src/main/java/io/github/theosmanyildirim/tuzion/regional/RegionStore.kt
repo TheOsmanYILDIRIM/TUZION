@@ -90,7 +90,9 @@ class RegionStore(privateFiles: File, private val quotaBytes: Long = 128L * 1024
     private fun manifest(project: RegionProject, digests: List<String>): ByteArray {
         val bytes = ByteArrayOutputStream()
         DataOutputStream(bytes).use { out ->
-            out.writeInt(0x54555a52); out.writeInt(1)
+            // Exact v1 encoding for identity settings preserves existing content-derived tokens.
+            val version = if (project.layers.any { it.params.edgeSoftness != 0f || it.params.spread != 0f }) 2 else 1
+            out.writeInt(0x54555a52); out.writeInt(version)
             out.writeUTF(key(project.sourceId)); out.writeInt(project.sourceWidth); out.writeInt(project.sourceHeight)
             out.writeInt(project.layers.size)
             project.layers.forEachIndexed { i,l ->
@@ -100,6 +102,7 @@ class RegionStore(privateFiles: File, private val quotaBytes: Long = 128L * 1024
                 out.writeFloat(p.directionX); out.writeFloat(p.directionY); out.writeFloat(p.amplitude); out.writeFloat(p.periodSeconds)
                 out.writeInt(p.count); out.writeFloat(p.opacity); out.writeFloat(p.radius); out.writeFloat(p.speed)
                 out.writeFloat(p.lifetimeSeconds); out.writeInt(p.colorArgb); out.writeInt(p.seed)
+                if (version == 2) { out.writeFloat(p.edgeSoftness); out.writeFloat(p.spread) }
             }
         }
         return bytes.toByteArray().also { require(it.size <= MANIFEST_MAX) }
@@ -175,7 +178,9 @@ class RegionStore(privateFiles: File, private val quotaBytes: Long = 128L * 1024
         val data = read(File(d,"snapshot-"+ref.snapshotId+".bin"),MANIFEST_MAX)
         require(snapshotId(data) == ref.snapshotId) { "Snapshot digest mismatch" }
         val input = DataInputStream(ByteArrayInputStream(data))
-        require(input.readInt() == 0x54555a52 && input.readInt() == 1 && input.readUTF() == ref.sourceKey)
+        require(input.readInt() == 0x54555a52)
+        val version = input.readInt()
+        require(version in 1..2 && input.readUTF() == ref.sourceKey)
         val w = input.readInt(); val h = input.readInt()
         val (mw,mh) = maskDimensions(w,h)
         val n = input.readInt(); require(n in 0..MAX_REGIONS)
@@ -186,7 +191,8 @@ class RegionStore(privateFiles: File, private val quotaBytes: Long = 128L * 1024
             val revision = input.readUTF(); require(validId(revision))
             val digest = input.readUTF(); require(digest.matches(Regex("[0-9a-f]{64}")))
             val params = RegionParams(input.readFloat(),input.readFloat(),input.readFloat(),input.readFloat(),
-                input.readInt(),input.readFloat(),input.readFloat(),input.readFloat(),input.readFloat(),input.readInt(),input.readInt())
+                input.readInt(),input.readFloat(),input.readFloat(),input.readFloat(),input.readFloat(),input.readInt(),input.readInt(),
+                if (version == 2) input.readFloat() else 0f, if (version == 2) input.readFloat() else 0f)
             val bytes = read(File(d,"mask-$revision.png"),MaskPng.MAX_BYTES)
             require(sha256(bytes) == digest)
             val mask = MaskPng.decode(bytes,revision)

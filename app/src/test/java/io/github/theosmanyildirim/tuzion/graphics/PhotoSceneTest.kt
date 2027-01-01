@@ -8,18 +8,21 @@ class PhotoSceneTest {
         val s = PhotoScene()
         assertTrue(s.effectsIdentity)
         assertFalse(s.colorActive)
-        assertFalse(s.dustActive)
-        assertFalse(s.copy(windAmplitude = 0.01f).effectsIdentity)
         assertFalse(s.copy(exposure = 0.1f).effectsIdentity)
         assertFalse(s.copy(saturation = 0.9f).effectsIdentity)
         assertFalse(s.copy(vignette = 0.1f).effectsIdentity)
-        assertFalse(s.copy(dustCount = 1).effectsIdentity)
-        assertTrue(s.copy(dustCount = 1, dustOpacity = 0f).effectsIdentity)
         for (effect in BuiltinEffect.entries) {
             assertSame(effect, BuiltinEffect.fromId(effect.id))
             assertTrue(effect.parameters.all { it.default in it.min..it.max })
         }
         assertNull(BuiltinEffect.fromId("arbitrary.glsl"))
+        assertNull(BuiltinEffect.fromId("masked_wind.v1"))
+        assertNull(BuiltinEffect.fromId("dust.v1"))
+        assertEquals(setOf(BuiltinEffect.COLOR, BuiltinEffect.VIGNETTE), BuiltinEffect.entries.toSet())
+        assertFalse(s.copy(contrast = 1.2f).effectsIdentity)
+        assertFalse(s.copy(temperature = .2f).effectsIdentity)
+        assertFalse(s.copy(shadows = .2f).effectsIdentity)
+        assertFalse(s.copy(highlights = .2f).effectsIdentity)
     }
 
     @Test fun coverCropWideStartMiddleEndAndReverse() {
@@ -50,15 +53,13 @@ class PhotoSceneTest {
             assertThrows(IllegalArgumentException::class.java) { PhotoScene(exposure = bad) }
             assertThrows(IllegalArgumentException::class.java) { PhotoScene(saturation = bad) }
             assertThrows(IllegalArgumentException::class.java) { PhotoScene(vignette = bad) }
-            assertThrows(IllegalArgumentException::class.java) { PhotoScene(windAmplitude = bad) }
-            assertThrows(IllegalArgumentException::class.java) { PhotoScene(windPeriodSeconds = bad) }
-            assertThrows(IllegalArgumentException::class.java) { PhotoScene(dustOpacity = bad) }
-            assertThrows(IllegalArgumentException::class.java) { PhotoScene(dustRadius = bad) }
+            assertThrows(IllegalArgumentException::class.java) { PhotoScene(contrast = bad) }
+            assertThrows(IllegalArgumentException::class.java) { PhotoScene(temperature = bad) }
+            assertThrows(IllegalArgumentException::class.java) { PhotoScene(shadows = bad) }
+            assertThrows(IllegalArgumentException::class.java) { PhotoScene(highlights = bad) }
             assertThrows(IllegalArgumentException::class.java) { PhotoCrop(horizontalStart = bad) }
             assertNull(PhotoCrop.usableLauncherOffset(bad))
         }
-        assertThrows(IllegalArgumentException::class.java) { PhotoScene(dustCount = 257) }
-        assertThrows(IllegalArgumentException::class.java) { PhotoScene(windAmplitude = 0.021f) }
         assertThrows(IllegalArgumentException::class.java) { PhotoScene(exposure = -2.1f) }
         assertThrows(IllegalArgumentException::class.java) { PhotoCrop(launcherOffset = -1f) }
         assertNull(PhotoCrop.usableLauncherOffset(-1f))

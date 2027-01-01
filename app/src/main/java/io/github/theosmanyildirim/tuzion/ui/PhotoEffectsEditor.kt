@@ -17,7 +17,6 @@ import io.github.theosmanyildirim.tuzion.graphics.LivePhotoPreviewStatus
 import io.github.theosmanyildirim.tuzion.graphics.RegionalLivePhotoPreview
 import io.github.theosmanyildirim.tuzion.regional.RegionRenderInput
 import kotlin.math.abs
-import kotlin.math.roundToInt
 
 private enum class ColorParameter(val label: Int, val range: ClosedFloatingPointRange<Float>,
     val identity: Float) {
@@ -73,36 +72,6 @@ internal fun PhotoEffectsEditor(fx: PhotoEffects, enabled: Boolean,
             else stringResource(R.string.fx_decimal_value, value)
         EffectSlider(parameter.label, display, value, parameter.range, enabled,
             { onEdit(parameter.edit(fx, it)) }, onCommit)
-    }
-}
-
-@Composable
-internal fun LegacyEffectsPanel(fx: PhotoEffects, enabled: Boolean,
-    onEdit: (PhotoEffects) -> Unit, onCommit: () -> Unit) {
-    Text(stringResource(R.string.editor_legacy_hint), style = MaterialTheme.typography.bodySmall)
-    if (fx.legacyWindPresent) {
-        EffectSlider(R.string.fx_wind_amplitude, stringResource(R.string.fx_amplitude_value, fx.windAmplitude * 100f),
-            fx.windAmplitude, 0f..0.02f, enabled, { onEdit(fx.copy(windAmplitude = it)) }, onCommit)
-        EffectSlider(R.string.fx_wind_period, stringResource(R.string.fx_seconds_value, fx.windPeriod),
-            fx.windPeriod, 1f..16f, enabled, { onEdit(fx.copy(windPeriod = it)) }, onCommit)
-    }
-    if (fx.legacyDustPresent) {
-        EffectSlider(R.string.fx_dust_count, stringResource(R.string.fx_integer_value, fx.dustCount),
-            fx.dustCount.toFloat(), 0f..256f, enabled, { onEdit(fx.copy(dustCount = it.roundToInt())) }, onCommit)
-        EffectSlider(R.string.fx_dust_opacity, stringResource(R.string.fx_decimal_value, fx.dustOpacity),
-            fx.dustOpacity, 0f..1f, enabled, { onEdit(fx.copy(dustOpacity = it)) }, onCommit)
-        EffectSlider(R.string.fx_dust_radius, stringResource(R.string.fx_radius_value, fx.dustRadius),
-            fx.dustRadius, 1f..12f, enabled, { onEdit(fx.copy(dustRadius = it)) }, onCommit)
-        Text(stringResource(R.string.fx_seed_value, fx.dustSeed), style = MaterialTheme.typography.labelMedium)
-        TextButton(enabled = enabled && fx.dustCount > 0, onClick = {
-            onEdit(fx.copy(dustSeed = if (fx.dustSeed == Int.MAX_VALUE) Int.MIN_VALUE else fx.dustSeed + 1))
-            onCommit()
-        }) { Text(stringResource(R.string.fx_next_seed)) }
-    }
-    if (fx.legacyPresent) {
-        TextButton(enabled = enabled, onClick = { onEdit(fx.resetLegacy()); onCommit() }) {
-            Text(stringResource(R.string.editor_legacy_reset))
-        }
     }
 }
 

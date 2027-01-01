@@ -21,28 +21,26 @@ class PhotoEffectsTest {
             "fx_dust_opacity" to "broken", "fx_dust_radius" to 0.0,
             "fx_dust_seed" to 1.5,
         )
-        assertEquals(PhotoEffects(saturation = 2f, windAmplitude = .02f, dustCount = 256,
-            dustRadius = 1f), PhotoEffects.read { values[it] })
+        assertEquals(PhotoEffects(saturation = 2f), PhotoEffects.read { values[it] })
         assertEquals(PhotoEffects(), PhotoEffects(exposure = Float.NaN,
-            saturation = Float.NEGATIVE_INFINITY, windPeriod = Float.NaN,
-            dustOpacity = Float.NaN).normalized())
+            saturation = Float.NEGATIVE_INFINITY, temperature = Float.NaN,
+            shadows = Float.NaN).normalized())
     }
 
-    @Test fun codecRoundTripPreservesTypedValuesAndAllThirteenKeys() {
-        val fx = PhotoEffects(.75f, 1.5f, .3f, .012f, 7f, 80, .7f, 6f, Int.MIN_VALUE, 1.2f, -.4f, .3f, -.2f)
-        val jsonNumbers = fx.values().mapValues { (_, n) -> if (n is Float) n.toDouble() else n }
-        assertEquals(13, jsonNumbers.size)
+    @Test fun codecRoundTripPreservesAllSevenColorKeys() {
+        val fx = PhotoEffects(.75f, 1.5f, .3f, 1.2f, -.4f, .3f, -.2f)
+        val jsonNumbers = fx.values().mapValues { (_, n) -> n.toDouble() }
+        assertEquals(7, jsonNumbers.size)
         assertEquals(fx, PhotoEffects.read { jsonNumbers[it] })
         val prefs = fx.values("draft_")
-        assertTrue(prefs["draft_fx_dust_seed"] is Int)
-        assertTrue(prefs["draft_fx_dust_count"] is Int)
-        assertTrue(prefs["draft_fx_wind_amplitude"] is Float)
+        assertEquals(setOf("draft_fx_exposure", "draft_fx_saturation", "draft_fx_vignette",
+            "draft_fx_contrast", "draft_fx_temperature", "draft_fx_shadows", "draft_fx_highlights"), prefs.keys)
         assertEquals(fx, PhotoEffects.read("draft_") { prefs[it] })
     }
 
     @Test fun draftWritesAndCancellationCannotChangeActiveEffectKeys() {
-        val active = PhotoEffects(exposure = -.8f, dustCount = 23)
-        val draft = PhotoEffects(vignette = .4f, windAmplitude = .015f, contrast = 1.4f, temperature = -.3f, shadows = .2f, highlights = -.5f)
+        val active = PhotoEffects(exposure = -.8f, contrast = .7f)
+        val draft = PhotoEffects(vignette = .4f, contrast = 1.4f, temperature = -.3f, shadows = .2f, highlights = -.5f)
         val prefs = active.values("active_").toMutableMap()
         prefs.putAll(draft.values("draft_"))
         // Cancellation performs no active commit. The production codec writes only its prefix.
@@ -69,33 +67,39 @@ class PhotoEffectsTest {
         assertEquals(normalized.end, video.end, 0f)
     }
 
-    @Test fun extendedColorsClampAndResetWithoutLosingLegacy() {
+    @Test fun extendedColorsClampAndReset() {
         val raw = PhotoEffects(contrast = 9f, temperature = Float.NaN, shadows = -9f,
-            highlights = .7f, exposure = 1f, dustCount = 5)
+            highlights = .7f, exposure = 1f)
         val n = raw.normalized()
         assertEquals(2f, n.contrast, 0f)
         assertEquals(0f, n.temperature, 0f)
         assertEquals(-1f, n.shadows, 0f)
         assertEquals(.7f, n.highlights, 0f)
-        assertEquals(PhotoEffects(dustCount = 5), n.resetColor())
-        assertEquals(n.copy(dustCount = 0), n.resetLegacy())
-        assertTrue(n.legacyPresent)
-        assertFalse(PhotoEffects(contrast = 1.3f).legacyPresent)
+        assertEquals(PhotoEffects(), n.resetColor())
     }
 
-    @Test fun sceneUsesTypedCropAndOnlyEnablesOptInEffects() {
+    @Test fun sceneUsesTypedCropAndColorOnly() {
         val crop = PhotoCrop(.1f, .9f, .4f, .1f, .25f)
-        val fx = PhotoEffects(windAmplitude = .01f, windPeriod = 9f,
-            dustCount = 16, dustOpacity = .4f, dustSeed = -7)
-        val scene = fx.scene(crop)
+        val scene = PhotoEffects(contrast = 1.4f, shadows = .2f).scene(crop)
         assertEquals(crop, scene.crop)
         assertEquals(.3f, scene.crop.horizontalAnchor, .00001f)
-        assertEquals(.01f, scene.windAmplitude, 0f)
-        assertEquals(9f, scene.windPeriodSeconds, 0f)
-        assertEquals(16, scene.dustCount)
-        assertEquals(-7, scene.dustSeed)
-        assertTrue(scene.dustActive)
+        assertEquals(1.4f, scene.contrast, 0f)
+        assertEquals(.2f, scene.shadows, 0f)
         assertFalse(scene.effectsIdentity)
-        assertTrue(PhotoEffects(dustCount = 16, dustOpacity = 0f).scene(crop).effectsIdentity)
+        assertTrue(PhotoEffects().scene(crop).effectsIdentity)
+    }
+
+    @Test fun oldGlobalKeysIgnoredAndNeverWrittenAcrossPrefixes() {
+        val old = mapOf("fx_wind_amplitude" to .02f, "fx_wind_period" to 9f,
+            "fx_dust_count" to 256, "fx_dust_opacity" to 1f,
+            "fx_dust_radius" to 12f, "fx_dust_seed" to 123)
+        for (prefix in listOf("", "draft_", "active_")) {
+            val prefs = old.mapKeys { prefix + it.key }
+            assertEquals(PhotoEffects(), PhotoEffects.read(prefix, prefs::get))
+            assertTrue(PhotoEffects.read(prefix, prefs::get).scene(PhotoCrop()).effectsIdentity)
+            assertTrue(PhotoEffects().values(prefix).keys.intersect(prefs.keys).isEmpty())
+            val mixed = prefs + mapOf(prefix + "fx_temperature" to .4f)
+            assertEquals(PhotoEffects(temperature = .4f), PhotoEffects.read(prefix, mixed::get))
+        }
     }
 }

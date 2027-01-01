@@ -84,10 +84,11 @@ internal fun Studio(resumeRevision: Int, onThemeChanged: (Boolean) -> Unit) {
     SideEffect { onThemeChanged(dark) }
     val item = items.firstOrNull { it.uri == selected }
     val editing = page == Page.LIBRARY && editorOpen && item != null
-    var photoLoading by remember(editing, selected, importRevision, resumeRevision) { mutableStateOf(editing) }
+    // Resume updates selection status, not the immutable decoded editor source.
+    var photoLoading by remember(editing, selected, item?.kind, importRevision) { mutableStateOf(editing) }
     // Key the state object itself, not just the producer coroutine. A newly
     // selected item must never see the previous item's decoded bitmap.
-    val photo by key(editing, selected, item?.kind, importRevision, resumeRevision) {
+    val photo by key(editing, selected, item?.kind, importRevision) {
         produceState<Bitmap?>(null) {
             if (editing && item != null) value = store.preview(item)
             photoLoading = false
