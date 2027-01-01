@@ -191,19 +191,31 @@ internal fun FullPhotoEditor(item: LocalItem, photo: Bitmap?, loading: Boolean,
         }
     }
     val toolbar: @Composable () -> Unit = {
-        Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 4.dp),
-            horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
-            tools.forEach { candidate ->
-                FilterChip(selected = tool == candidate, enabled = !locked,
-                    onClick = {
-                        onCommit()
-                        panelOpen = !panelOpen || tool != candidate
-                        if (tool != candidate) state.eyedrop = false
-                        tool = candidate
-                    }, label = { Text(stringResource(candidate.label)) })
+        Row(Modifier.fillMaxWidth().padding(horizontal = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+            Row(Modifier.weight(1f).horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
+                tools.forEach { candidate ->
+                    FilterChip(selected = tool == candidate, enabled = !locked,
+                        onClick = {
+                            onCommit()
+                            panelOpen = !panelOpen || tool != candidate
+                            if (tool != candidate) state.eyedrop = false
+                            tool = candidate
+                        }, label = { Text(stringResource(candidate.label)) })
+                }
             }
-            if (panelOpen) TextButton(onClick = { onCommit(); panelOpen = false }, enabled = !locked) {
-                Text(stringResource(R.string.editor_tools_close))
+            if (panelOpen) {
+                val closeLabel = stringResource(R.string.editor_tools_close)
+                IconButton(onClick = { onCommit(); panelOpen = false }, enabled = !locked,
+                    modifier = Modifier.semantics { contentDescription = closeLabel }) {
+                    val color = MaterialTheme.colorScheme.onSurface
+                    Canvas(Modifier.size(20.dp)) {
+                        drawLine(color, Offset(size.width*.18f,size.height*.35f),
+                            Offset(size.width*.5f,size.height*.67f),strokeWidth=2.dp.toPx())
+                        drawLine(color, Offset(size.width*.5f,size.height*.67f),
+                            Offset(size.width*.82f,size.height*.35f),strokeWidth=2.dp.toPx())
+                    }
+                }
             }
         }
     }
