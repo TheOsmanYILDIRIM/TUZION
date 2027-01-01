@@ -112,8 +112,8 @@ fun paintMask(mask: RegionMask, points: List<UV?>, brush: RegionBrush): RegionMa
 
 /** 20 undo entries, at most 21 retained masks across undo/redo; no metadata undo. */
 class MaskHistory(initial: RegionMask) {
-    private val undo = ArrayDeque<RegionMask>()
-    private val redo = ArrayDeque<RegionMask>()
+    private val undo = java.util.ArrayDeque<RegionMask>()
+    private val redo = java.util.ArrayDeque<RegionMask>()
     var current = initial
         private set
     val canUndo get() = undo.isNotEmpty()

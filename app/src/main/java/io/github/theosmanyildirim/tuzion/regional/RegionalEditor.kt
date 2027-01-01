@@ -85,7 +85,7 @@ private fun RegionalWorkspace(photo: Bitmap, project: RegionProject, onChange: (
     val currentEyedrop by rememberUpdatedState(eyedrop)
     val currentBusy by rememberUpdatedState(busy)
     val photoImage = remember(photo) { if (photo.isRecycled) null else photo.asImageBitmap() }
-    val aspectError = photo.isRecycled || photo.width <= 0 || photo.height <= 0 ||
+    val aspectError = photoImage == null || photo.isRecycled || photo.width <= 0 || photo.height <= 0 ||
         abs(photo.width.toDouble()/photo.height - project.sourceWidth.toDouble()/project.sourceHeight) >
             2.0 / minOf(photo.width,photo.height).coerceAtLeast(1)
     val selectedMask = selected?.mask
@@ -163,7 +163,9 @@ private fun RegionalWorkspace(photo: Bitmap, project: RegionProject, onChange: (
                         var multiple = false
                         var cancelled = false
                         var overflowed = false
-                        var prev = viewport?.toSource(first.position.x,first.position.y)
+                        fun sourceAt(pos: Offset): UV? = viewport?.takeIf { pos.x in 0f..it.width && pos.y in 0f..it.height }
+                            ?.toSource(pos.x,pos.y)
+                        var prev = sourceAt(first.position)
                         if (accepted) { path.add(prev); cursor=prev }
                         first.consume()
                         try {
@@ -181,7 +183,7 @@ private fun RegionalWorkspace(photo: Bitmap, project: RegionProject, onChange: (
                                     }
                                 } else if (!multiple && accepted && !cancelled && active.size == 1) {
                                     val pos = active[0].position
-                                    val uv = viewport?.toSource(pos.x,pos.y)
+                                    val uv = sourceAt(pos)
                                     cursor = uv
                                     val last = prev
                                     if (uv == null || last == null ||

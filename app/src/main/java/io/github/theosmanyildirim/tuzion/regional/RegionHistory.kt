@@ -3,8 +3,8 @@ package io.github.theosmanyildirim.tuzion.regional
 /** One global 20-stroke history, not 20 large masks per region. Metadata is never reverted. */
 internal class RegionHistory {
     private data class Edit(val id: String, val before: RegionMask, val after: RegionMask)
-    private val undo = ArrayDeque<Edit>()
-    private val redo = ArrayDeque<Edit>()
+    private val undo = java.util.ArrayDeque<Edit>()
+    private val redo = java.util.ArrayDeque<Edit>()
     val canUndo get() = undo.isNotEmpty()
     val canRedo get() = redo.isNotEmpty()
     fun record(id: String, before: RegionMask, after: RegionMask) {

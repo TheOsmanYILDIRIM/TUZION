@@ -76,6 +76,7 @@ class RegionCoreTest {
         val layer=project.layers.first()
         project=project.replace(layer.copy(mask=paintMask(layer.mask,listOf(UV(.4f,.4f)),RegionBrush())))
         val active = store.prepareActive(project)
+        assertEquals(active,store.prepareActive(project))
         assertNull(store.loadActive(project.sourceId))
         store.publishActive(project.sourceId,active)
         val edited = project.replace(project.layers.first().copy(mask=RegionMask.empty(120,60)))

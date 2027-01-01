@@ -4,6 +4,8 @@ import java.io.*
 import java.nio.file.Files
 import java.nio.file.StandardCopyOption
 import java.security.MessageDigest
+import java.nio.ByteBuffer
+import java.util.UUID
 
 data class RegionSnapshotRef(val sourceKey: String, val snapshotId: String) {
     init { require(sourceKey.matches(Regex("[0-9a-f]{64}")) && validId(snapshotId)) }
@@ -74,6 +76,7 @@ class RegionStore(privateFiles: File, private val quotaBytes: Long = 128L * 1024
             require(read(f, data.size).contentEquals(data)) { "Immutable revision collision" }
             return
         }
+        if (replace && f.isFile && f.length() == data.size.toLong() && read(f, data.size).contentEquals(data)) return
         capacity(data.size.toLong())
         require(f.parentFile!!.isDirectory || f.parentFile!!.mkdirs())
         val temp = File.createTempFile("write-", ".tmp", f.parentFile)
@@ -109,7 +112,9 @@ class RegionStore(privateFiles: File, private val quotaBytes: Long = 128L * 1024
             sha256(png)
         }
         val data = manifest(project,digests)
-        val ref = RegionSnapshotRef(k,newId())
+        // Deduplicate unchanged manifests; atomic() verifies exact bytes on any ID collision.
+        val digest = ByteBuffer.wrap(MessageDigest.getInstance("SHA-256").digest(data))
+        val ref = RegionSnapshotRef(k,UUID(digest.long,digest.long).toString())
         atomic(File(d,"snapshot-"+ref.snapshotId+".bin"),data,false)
         return ref
     }
