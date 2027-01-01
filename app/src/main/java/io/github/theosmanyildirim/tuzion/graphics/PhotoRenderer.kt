@@ -233,7 +233,8 @@ class PhotoRenderer(private val assets: AssetManager) : AutoCloseable {
                 GL.glUniform1f(d["uOpacity"], scene.dustOpacity)
                 GL.glEnable(GL.GL_BLEND)
                 GL.glBlendFunc(GL.GL_ONE, GL.GL_ONE_MINUS_SRC_ALPHA)
-                GL.glDrawArraysInstanced(GL.GL_TRIANGLE_STRIP, 0, 4, scene.dustCount)
+                // One batched draw; stable particle index and six vertices per quad.
+                GL.glDrawArrays(GL.GL_TRIANGLES, 0, scene.dustCount * 6)
                 GL.glDisable(GL.GL_BLEND)
             }
             checkGl("draw")

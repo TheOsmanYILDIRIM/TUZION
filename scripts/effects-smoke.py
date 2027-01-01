@@ -138,6 +138,50 @@ time.sleep(1.2)
 shot("effects-home-dust-b")
 a=pixels("effects-home-dust-a",home_region); d=pixels("effects-home-dust-b",home_region)
 assert delta(a,d)>100,"No changing pixels in live wallpaper"
+# Motion alone can pass even when a driver draws malformed, elongated particle quads.
+# Compare the same launcher crop against its exposure-only reference, away from system UI.
+def dust_shapes(name):
+    region=(0,300,720,1250)
+    reference=pixels("effects-home-exposure",region)
+    frame=pixels(name,region)
+    w=region[2]-region[0]-2*max(2,(region[2]-region[0])//8)
+    h=region[3]-region[1]-2*max(2,(region[3]-region[1])//8)
+    assert len(frame)==len(reference)==w*h*3
+    # Warm dust increases blue on this orange fixture. Count connected bright components.
+    mask=bytearray(frame[i]-reference[i]>12 for i in range(2,len(frame),3))
+    compact=0
+    oversized=0
+    for i in range(w*h):
+        if not mask[i]:
+            continue
+        mask[i]=0
+        stack=[i]
+        x0=x1=i%w
+        y0=y1=i//w
+        area=0
+        while stack:
+            p=stack.pop()
+            x,y=p%w,p//w
+            area+=1
+            x0,x1=min(x0,x),max(x1,x)
+            y0,y1=min(y0,y),max(y1,y)
+            for nx,ny in ((x-1,y),(x+1,y),(x,y-1),(x,y+1)):
+                if 0<=nx<w and 0<=ny<h and mask[ny*w+nx]:
+                    q=ny*w+nx
+                    mask[q]=0
+                    stack.append(q)
+        if area<5:
+            continue
+        bw,bh=x1-x0+1,y1-y0+1
+        if max(bw,bh)<=32 and max(bw,bh)<=2.5*min(bw,bh):
+            compact+=1
+        if max(bw,bh)>45:
+            oversized+=1
+    print("Particle shape evidence",name,"compact",compact,"oversized",oversized)
+    assert compact>=15 and oversized<=2,(name,compact,oversized)
+
+dust_shapes("effects-home-dust-a")
+dust_shapes("effects-home-dust-b")
 adb("shell","input","keyevent","KEYCODE_SLEEP")
 time.sleep(2)
 adb("shell","input","keyevent","KEYCODE_WAKEUP")
