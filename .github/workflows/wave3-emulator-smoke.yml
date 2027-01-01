@@ -1,7 +1,7 @@
 name: Wave 3 Android emulator smoke
 on:
   push:
-    branches: [wave3/integration-review]
+    branches: [wave3/integration-review, fix/phone-framing-apply]
 permissions:
   contents: read
 jobs:

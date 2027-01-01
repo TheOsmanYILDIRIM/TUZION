@@ -21,16 +21,16 @@
     <string name="crop_preview_description">Simulated wallpaper viewport</string>
     <string name="preview_missing">Preview unavailable. Reimport the file if its access has changed.</string>
     <string name="scrub">Scroll position</string>
-    <string name="crop_hint">This simulates launcher scrolling. The actual launcher may use a fixed frame.</string>
+    <string name="crop_hint">Swipe simulation. Some launchers do not expose scrolling.</string>
     <string name="framing">Framing</string>
     <string name="start_anchor">Start horizontal anchor</string>
     <string name="end_anchor">End horizontal anchor</string>
     <string name="vertical_anchor">Vertical anchor</string>
-    <string name="reset_crop">Reset framing</string>
+    <string name="reset_crop">Center</string>
     <string name="fps_title">Motion quality preference</string>
     <string name="fps_value">%1$d fps</string>
     <string name="fps_hint">A rendering preference, not a guarantee of video decoder frame rate.</string>
-    <string name="active_matches">Saved active selection</string>
+    <string name="active_matches">Saved selection</string>
     <string name="draft_only">Draft — not active</string>
     <string name="apply_hint">Save explicitly to change the active TUZION selection. Open the Android preview separately to install the live wallpaper. Home and lock screen support depends on your device.</string>
     <string name="save_active">Save active selection</string>
@@ -38,7 +38,7 @@
     <string name="save_title">Replace the active selection?</string>
     <string name="save_explanation">This replaces the saved active media and framing. An already active TUZION wallpaper may update when visible. This does not install a wallpaper or assign the lock screen.</string>
     <string name="cancel">Cancel</string>
-    <string name="saved_active">Active selection saved. Wallpaper installation is separate.</string>
+    <string name="saved_active">Wallpaper selection updated.</string>
     <string name="save_failed">Could not save a readable active selection.</string>
     <string name="slider_value">%1$s · %2$d%%</string>
     <string name="panorama_description">Whole image with start, end and current crop outlines</string>
@@ -59,4 +59,14 @@
     <string name="import_capacity">The current library limit is 100 items.</string>
     <string name="picker_unavailable">No compatible document picker is available.</string>
     <string name="service_unavailable">The live wallpaper service or Android preview is unavailable in this build or on this device.</string>
+    <string name="add_media">+ Import</string>
+    <string name="apply_wallpaper">Set wallpaper</string>
+    <string name="apply_not_confirmed">Wallpaper installation was not confirmed. Your active selection was kept.</string>
+    <string name="left_page">Left page</string>
+    <string name="right_page">Right page</string>
+    <string name="full_scroll">Full scroll</string>
+    <string name="test_scroll">Test scrolling</string>
+    <string name="edit_framing">Edit framing</string>
+    <string name="advanced_settings">Advanced settings</string>
+    <string name="video_crop_later">Video framing follows the system video surface for now.</string>
 </resources>

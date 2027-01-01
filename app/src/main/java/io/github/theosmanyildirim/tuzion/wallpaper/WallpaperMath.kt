@@ -11,6 +11,13 @@ internal fun anchor(value: Float, fallback: Float = .5f): Float =
 internal fun scrollFraction(offset: Float, step: Float): Float? =
     offset.takeIf { it.isFinite() && it in 0f..1f && step.isFinite() && step > 0f && step <= 1f }
 
+/** Physical left and right home-screen pages, independent of the order of old stored endpoints. */
+internal fun pageAnchors(first: Float, second: Float): Pair<Float, Float> {
+    val a = anchor(first)
+    val b = anchor(second)
+    return min(a, b) to max(a, b)
+}
+
 internal data class Cover(val scale: Float, val left: Float, val top: Float)
 
 /** Destination transform in surface pixels. Missing launcher scroll uses configured start. */
@@ -20,8 +27,8 @@ internal fun cover(
 ): Cover {
     require(imageWidth > 0 && imageHeight > 0 && width > 0 && height > 0)
     val scale = max(width.toFloat() / imageWidth, height.toFloat() / imageHeight)
-    val a = anchor(start)
-    val x = a + (anchor(end) - a) * (fraction?.let { anchor(it, 0f) } ?: 0f)
+    val (left, right) = pageAnchors(start, end)
+    val x = left + (right - left) * (fraction?.let { anchor(it, 0f) } ?: 0f)
     return Cover(scale, -(imageWidth * scale - width).coerceAtLeast(0f) * x,
         -(imageHeight * scale - height).coerceAtLeast(0f) * anchor(y))
 }

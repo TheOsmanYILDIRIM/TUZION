@@ -1,6 +1,7 @@
 package io.github.theosmanyildirim.tuzion.ui
 
 import android.content.Context
+import io.github.theosmanyildirim.tuzion.wallpaper.pageAnchors
 import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.ImageDecoder
@@ -20,8 +21,11 @@ internal data class LocalItem(
     val uri: String, val name: String, val kind: String,
     val start: Float = .5f, val end: Float = .5f, val y: Float = .5f, val fps: Int = 30
 ) {
-    fun normalized() = copy(start = anchor(start), end = anchor(end), y = anchor(y),
-        fps = fps.takeIf { it in listOf(15, 30, 60) } ?: 30)
+    fun normalized(): LocalItem {
+        val (left, right) = pageAnchors(start, end)
+        return copy(start = left, end = right, y = anchor(y),
+            fps = fps.takeIf { it in listOf(15, 30, 60) } ?: 30)
+    }
     companion object {
         fun anchor(v: Float) = if (v.isFinite()) v.coerceIn(0f, 1f) else .5f
     }
@@ -122,7 +126,15 @@ internal class SelectionStore(context: Context) {
             catch (_: Exception) { ImportResult.Error(ImportFailure.UNREADABLE) }
         }
 
-    /** Explicit action only. System preview never writes active fields. */
+    /** Called after explicit direct apply or confirmed Android installation, never on cancellation. */
+    suspend fun canRead(item: LocalItem): Boolean = withContext(Dispatchers.IO) {
+        try {
+            val uri = Uri.parse(item.uri)
+            persisted(uri) && resolver.openFileDescriptor(uri, "r")?.use { true } == true
+        } catch (e: CancellationException) { throw e }
+        catch (_: Exception) { false }
+    }
+
     suspend fun saveActive(item: LocalItem): Boolean = withContext(Dispatchers.IO) {
         try {
             val uri = Uri.parse(item.uri)
