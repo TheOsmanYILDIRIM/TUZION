@@ -12,7 +12,8 @@ internal data class Selection(
     val end: Float,
     val y: Float,
     val fps: Int,
-    val effects: PhotoScene = PhotoScene()
+    val effects: PhotoScene = PhotoScene(),
+    val regionToken: RegionToken? = null
 )
 
 internal class WallpaperSelection(private val context: Context, preview: Boolean) {
@@ -38,6 +39,7 @@ internal class WallpaperSelection(private val context: Context, preview: Boolean
         }
         return Selection(uri, kind == "video", float("start_x"), float("end_x"),
             float("anchor_y"), sanitizeFps(get("fps")),
-            if (kind == "photo") readEffects(::get) else PhotoScene())
+            if (kind == "photo") readEffects(::get) else PhotoScene(),
+            readRegionToken(kind == "photo", get("region_snapshot")))
     }
 }

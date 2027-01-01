@@ -65,6 +65,16 @@ class PhotoRenderer(private val assets: AssetManager) : AutoCloseable {
     private var width = 0
     private var height = 0
     private var scene = PhotoScene()
+    private var regional = RegionalScene()
+    private var regionalProgram: Program? = null
+    private var regionalMaskTexture = 0
+    private var motionMaskNonempty = false
+    private var emitterWeights: EmitterWeights? = null
+    private var regionalRevision = -1L
+    private var regionalVao = 0
+    private var regionalVbo = 0
+    private var regionalUploadedSeed: Int? = null
+    private var cachedCrop: CropRect? = null
     private var photoProgram: Program? = null
     private var dustProgram: Program? = null
     private var vao = 0
@@ -129,8 +139,9 @@ class PhotoRenderer(private val assets: AssetManager) : AutoCloseable {
             if (vao == 0) throw RendererFailure("No vertex array")
             GL.glBindVertexArray(vao)
             photoProgram = program("photo", listOf("uPhoto", "uMask", "uCrop", "uTexel", "uWind",
-                "uPhase", "uExposure", "uSaturation", "uVignette"))
+                "uPhase", "uExposure", "uSaturation", "uVignette", "uGrade", "uRegionalMask", "uRegionalWind"))
             dustProgram = program("dust", listOf("uPhase", "uViewport", "uRadius", "uOpacity"))
+            regionalProgram = program("regional_dust", listOf("uPhase", "uCrop", "uViewport", "uMotion", "uRadius", "uColor"))
             GL.glDisable(GL.GL_DEPTH_TEST)
             GL.glDisable(GL.GL_CULL_FACE)
             GL.glDisable(GL.GL_SCISSOR_TEST)
@@ -150,13 +161,87 @@ class PhotoRenderer(private val assets: AssetManager) : AutoCloseable {
         require(width > 0 && height > 0)
         this.width = width
         this.height = height
+        cachedCrop = null
         return true
     }
 
     fun submit(generation: Long, snapshot: PhotoScene): Boolean {
         if (!active(generation)) return false
+        if (scene.crop != snapshot.crop) cachedCrop = null
         scene = snapshot
         return true
+    }
+
+    /** Parameters may be staged before masks; absent/blank masks never enable an effect. */
+    fun submitRegional(generation: Long, snapshot: RegionalScene): Boolean {
+        if (!active(generation)) return false
+        regional = snapshot
+        return true
+    }
+
+    /** Owner-thread gates reflect uploaded nonempty masks, not just configured parameters. */
+    fun regionalAnimationActive(generation: Long): Boolean =
+        active(generation) && regional.animationActive(motionMaskNonempty, emitterWeights?.total?.let { it > 0 } == true)
+
+    fun regionalEffectsIdentity(generation: Long): Boolean =
+        !regionalAnimationActive(generation)
+
+    /**
+     * Immutable revision identifies the pair of masks. null clears a slot; old revisions rejected.
+     * Upload photo first. Every new photo upload revision clears regional masks; re-upload the pair.
+     * Caller owns opaque software sRGB ARGB_8888 bitmaps; red channel is data (0..255).
+     * Mask dimensions independent of photo, max side 1024; aspect must match within pixel rounding.
+     * Emitter weights are prepared once here; no retained Bitmap references.
+     */
+    fun uploadRegionalMasks(generation: Long, revision: Long, motionMask: Bitmap?, emitterMask: Bitmap?): Boolean {
+        if (!active(generation) || photoTexture == 0) return false
+        require(revision >= 0)
+        if (revision < regionalRevision) return false
+        if (revision == regionalRevision) return true
+        fun readMask(bitmap: Bitmap): IntArray {
+            validateBitmap(bitmap)
+            require(bitmap.width <= 1024 && bitmap.height <= 1024)
+            val expectedH = bitmap.width.toDouble() * photoHeight / photoWidth
+            val expectedW = bitmap.height.toDouble() * photoWidth / photoHeight
+            require(kotlin.math.abs(expectedH - bitmap.height) <= 1.0 ||
+                kotlin.math.abs(expectedW - bitmap.width) <= 1.0) { "Regional mask aspect differs from source" }
+            return IntArray(bitmap.width * bitmap.height).also {
+                bitmap.getPixels(it, 0, bitmap.width, 0, 0, bitmap.width, bitmap.height)
+            }
+        }
+        val motionPixels = motionMask?.let { readMask(it) }
+        val packedMotion = if (motionMask != null && motionPixels != null &&
+            motionPixels.any { pixel -> ((pixel ushr 16) and 255) != 0 })
+            packedMotionMask(motionMask.width, motionMask.height, motionPixels) else null
+        val motionNonempty = packedMotion?.any { pixel -> ((pixel ushr 8) and 255) != 0 } == true
+        val weights = emitterMask?.let { EmitterWeights(it.width, it.height, readMask(it)) }
+        return gpu {
+            makeCurrent()
+            val nextMotion = if (motionNonempty && motionMask != null && packedMotion != null) {
+                val derived = Bitmap.createBitmap(packedMotion, motionMask.width, motionMask.height, Bitmap.Config.ARGB_8888)
+                try {
+                    derived.setHasAlpha(false)
+                    texture(derived)
+                } finally { derived.recycle() }
+            } else 0
+            deleteTexture(regionalMaskTexture)
+            regionalMaskTexture = nextMotion
+            motionMaskNonempty = motionNonempty
+            emitterWeights = weights?.takeIf { it.total > 0 }
+            regionalUploadedSeed = null
+            regionalRevision = revision
+            true
+        }
+    }
+
+    /** Clear source-specific masks before using a different upload revision. */
+    private fun clearRegionalMasks() {
+        deleteTexture(regionalMaskTexture)
+        regionalMaskTexture = 0
+        motionMaskNonempty = false
+        emitterWeights = null
+        regionalUploadedSeed = null
+        regionalRevision = -1L
     }
 
     /**
@@ -193,6 +278,8 @@ class PhotoRenderer(private val assets: AssetManager) : AutoCloseable {
             photoWidth = photo.width
             photoHeight = photo.height
             uploadRevision = revision
+            clearRegionalMasks()
+            cachedCrop = null
             true
         }
     }
@@ -211,7 +298,7 @@ class PhotoRenderer(private val assets: AssetManager) : AutoCloseable {
             GL.glViewport(0, 0, width, height)
             GL.glBindVertexArray(vao)
             GL.glDisable(GL.GL_BLEND)
-            val crop = coverCrop(photoWidth, photoHeight, width, height, scene.crop)
+            val crop = cachedCrop ?: coverCrop(photoWidth, photoHeight, width, height, scene.crop).also { cachedCrop = it }
             val p = checkNotNull(photoProgram)
             GL.glUseProgram(p.handle)
             GL.glActiveTexture(GL.GL_TEXTURE0)
@@ -227,6 +314,15 @@ class PhotoRenderer(private val assets: AssetManager) : AutoCloseable {
             GL.glUniform1f(p["uExposure"], scene.exposure)
             GL.glUniform1f(p["uSaturation"], scene.saturation)
             GL.glUniform1f(p["uVignette"], scene.vignette)
+            GL.glUniform4f(p["uGrade"], scene.contrast, scene.temperature, scene.shadows, scene.highlights)
+            GL.glActiveTexture(GL.GL_TEXTURE2)
+            GL.glBindTexture(GL.GL_TEXTURE_2D, if (regionalMaskTexture != 0) regionalMaskTexture else photoTexture)
+            GL.glUniform1i(p["uRegionalMask"], 2)
+            val motion = regional.motion
+            if (motion != null && regional.motionActive(motionMaskNonempty)) {
+                GL.glUniform4f(p["uRegionalWind"], motion.directionX, motion.directionY, motion.amplitude,
+                    loopPhase(monotonicNanos, motion.periodNanos))
+            } else GL.glUniform4f(p["uRegionalWind"], 0f, 0f, 0f, 0f)
             GL.glDrawArrays(GL.GL_TRIANGLE_STRIP, 0, 4)
             if (scene.dustActive) {
                 val d = checkNotNull(dustProgram)
@@ -241,6 +337,27 @@ class PhotoRenderer(private val assets: AssetManager) : AutoCloseable {
                 GL.glBlendFunc(GL.GL_ONE, GL.GL_ONE_MINUS_SRC_ALPHA)
                 // One batched draw from immutable per-seed vertex data.
                 GL.glDrawArrays(GL.GL_TRIANGLES, 0, scene.dustCount * 6)
+                GL.glDisable(GL.GL_BLEND)
+            }
+            val emitter = regional.emitter
+            val weights = emitterWeights
+            if (emitter != null && weights != null && regional.emitterActive(weights.total > 0)) {
+                val d = checkNotNull(regionalProgram)
+                GL.glUseProgram(d.handle)
+                prepareRegionalGeometry(weights, emitter.seed)
+                GL.glBindVertexArray(regionalVao)
+                GL.glUniform1f(d["uPhase"], loopPhase(monotonicNanos, emitter.periodNanos))
+                GL.glUniform4f(d["uCrop"], crop.x, crop.y, crop.width, crop.height)
+                GL.glUniform2f(d["uViewport"], width.toFloat(), height.toFloat())
+                GL.glUniform4f(d["uMotion"], emitter.directionX, emitter.directionY, emitter.speed, emitter.lifetimeSeconds)
+                GL.glUniform1f(d["uRadius"], emitter.radius)
+                val argb = emitter.colorArgb
+                GL.glUniform4f(d["uColor"], ((argb ushr 16) and 255) / 255f,
+                    ((argb ushr 8) and 255) / 255f, (argb and 255) / 255f,
+                    (argb ushr 24) / 255f * emitter.opacity)
+                GL.glEnable(GL.GL_BLEND)
+                GL.glBlendFunc(GL.GL_ONE, GL.GL_ONE_MINUS_SRC_ALPHA)
+                GL.glDrawArrays(GL.GL_TRIANGLES, 0, emitter.count * 6)
                 GL.glDisable(GL.GL_BLEND)
             }
             checkGl("draw")
@@ -299,6 +416,44 @@ class PhotoRenderer(private val assets: AssetManager) : AutoCloseable {
         GL.glBindBuffer(GL.GL_ARRAY_BUFFER, 0)
         checkGl("dust geometry upload")
         uploadedDustSeed = seed
+    }
+
+    /** Static 48 KiB vertex buffer rebuilt only for a new mask revision/seed/context. */
+    private fun prepareRegionalGeometry(weights: EmitterWeights, seed: Int) {
+        if (regionalUploadedSeed == seed) return
+        if (regionalVao == 0) {
+            GL.glGenVertexArrays(1, query, 0)
+            regionalVao = query[0]
+            GL.glGenBuffers(1, query, 0)
+            regionalVbo = query[0]
+            if (regionalVao == 0 || regionalVbo == 0) throw RendererFailure("Regional emitter buffer allocation failed")
+        }
+        val bytes = ByteBuffer.allocateDirect(256 * 6 * 8 * 4).order(ByteOrder.nativeOrder())
+        val vertices = bytes.asFloatBuffer()
+        for (i in 0 until 256) {
+            val (x, y) = checkNotNull(weights.origin(seed, i))
+            val phase = dustUnit(seed, i, 1)
+            val spread = dustUnit(seed, i, 2)
+            val speed = dustUnit(seed, i, 3)
+            val size = dustUnit(seed xor 0x65acb813, i, 3)
+            for (corner in 0 until 6) {
+                vertices.put(x).put(y).put(phase).put(spread)
+                vertices.put(speed).put(size)
+                vertices.put(if (corner == 1 || corner == 3 || corner == 5) 1f else -1f)
+                vertices.put(if (corner == 2 || corner == 4 || corner == 5) 1f else -1f)
+            }
+        }
+        vertices.flip()
+        GL.glBindVertexArray(regionalVao)
+        GL.glBindBuffer(GL.GL_ARRAY_BUFFER, regionalVbo)
+        GL.glBufferData(GL.GL_ARRAY_BUFFER, bytes.capacity(), vertices, GL.GL_STATIC_DRAW)
+        GL.glEnableVertexAttribArray(0)
+        GL.glVertexAttribPointer(0, 4, GL.GL_FLOAT, false, 32, 0)
+        GL.glEnableVertexAttribArray(1)
+        GL.glVertexAttribPointer(1, 4, GL.GL_FLOAT, false, 32, 16)
+        GL.glBindBuffer(GL.GL_ARRAY_BUFFER, 0)
+        checkGl("regional emitter geometry upload")
+        regionalUploadedSeed = seed
     }
 
     private fun validateBitmap(bitmap: Bitmap) {
@@ -435,5 +590,15 @@ class PhotoRenderer(private val assets: AssetManager) : AutoCloseable {
         width = 0
         height = 0
         scene = PhotoScene()
+        regional = RegionalScene()
+        regionalProgram = null
+        regionalMaskTexture = 0
+        motionMaskNonempty = false
+        emitterWeights = null
+        regionalRevision = -1L
+        regionalVao = 0
+        regionalVbo = 0
+        regionalUploadedSeed = null
+        cachedCrop = null
     }
 }

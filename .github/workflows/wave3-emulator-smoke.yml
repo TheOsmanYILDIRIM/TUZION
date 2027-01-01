@@ -1,7 +1,7 @@
 name: Wave 3 Android emulator smoke
 on:
   push:
-    branches: [wave3/integration-review, fix/phone-framing-apply, wave4/integration-review]
+    branches: [wave3/integration-review, fix/phone-framing-apply, wave4/integration-review, wave5/integration-review]
 permissions:
   contents: read
 jobs:
@@ -70,7 +70,7 @@ jobs:
           "$tools_dir/avdmanager" list avd | tee smoke-output/avds.txt
           test -f "$ANDROID_AVD_HOME/tuzion-review.avd/config.ini"
       - name: Install required pixel comparison utility
-        if: github.ref_name == 'wave4/integration-review'
+        if: github.ref_name == 'wave4/integration-review' || github.ref_name == 'wave5/integration-review'
         run: |
           sudo apt-get update
           sudo apt-get install -y imagemagick
@@ -147,6 +147,8 @@ jobs:
             python3 scripts/phone-framing-smoke.py
           elif [[ "$GITHUB_REF_NAME" == "wave4/integration-review" ]]; then
             python3 scripts/effects-smoke.py
+          elif [[ "$GITHUB_REF_NAME" == "wave5/integration-review" ]]; then
+            python3 scripts/regional-smoke.py
           fi
           adb logcat -d -b crash > smoke-output/crash.log
           if grep -F "Process: $package," smoke-output/crash.log; then exit 1; fi

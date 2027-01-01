@@ -64,6 +64,10 @@ enum class BuiltinEffect(val id: String, val stage: EffectStage) {
             COLOR -> listOf(
                 ScalarParameter("exposure", -2f, 2f, 0f, "EV"),
                 ScalarParameter("saturation", 0f, 2f, 1f, "ratio"),
+                ScalarParameter("contrast", 0f, 2f, 1f, "ratio"),
+                ScalarParameter("temperature", -1f, 1f, 0f, "ratio"),
+                ScalarParameter("shadows", -1f, 1f, 0f, "ratio"),
+                ScalarParameter("highlights", -1f, 1f, 0f, "ratio"),
             )
             VIGNETTE -> listOf(ScalarParameter("strength", 0f, 1f, 0f, "ratio"))
             DUST -> listOf(
@@ -89,6 +93,10 @@ data class PhotoScene(
     val dustOpacity: Float = 0.25f,
     val dustRadius: Float = 3f,
     val dustSeed: Int = 0,
+    val contrast: Float = 1f,
+    val temperature: Float = 0f,
+    val shadows: Float = 0f,
+    val highlights: Float = 0f,
 ) {
     init {
         bounded(exposure, -2f, 2f, "exposure")
@@ -99,8 +107,13 @@ data class PhotoScene(
         require(dustCount in 0..256) { "Invalid dustCount" }
         bounded(dustOpacity, 0f, 1f, "dustOpacity")
         bounded(dustRadius, 1f, 12f, "dustRadius")
+        bounded(contrast, 0f, 2f, "contrast")
+        bounded(temperature, -1f, 1f, "temperature")
+        bounded(shadows, -1f, 1f, "shadows")
+        bounded(highlights, -1f, 1f, "highlights")
     }
-    val colorActive: Boolean get() = exposure != 0f || saturation != 1f
+    val colorActive: Boolean get() = exposure != 0f || saturation != 1f || contrast != 1f ||
+        temperature != 0f || shadows != 0f || highlights != 0f
     val dustActive: Boolean get() = dustCount > 0 && dustOpacity > 0f
     val effectsIdentity: Boolean get() = !colorActive && vignette == 0f && windAmplitude == 0f && !dustActive
     val windPeriodNanos: Long get() = (windPeriodSeconds.toDouble() * 1_000_000_000L).toLong()

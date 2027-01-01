@@ -1,12 +1,18 @@
 package io.github.theosmanyildirim.tuzion.ui
 
 import android.app.Activity
+import android.graphics.Bitmap
+import io.github.theosmanyildirim.tuzion.regional.RegionProject
+import io.github.theosmanyildirim.tuzion.regional.RegionRenderInput
+import io.github.theosmanyildirim.tuzion.regional.toRenderInput
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import android.app.WallpaperManager
 import android.content.ComponentName
 import android.content.Intent
 import android.os.Build
-import androidx.compose.ui.platform.LocalConfiguration
-import android.graphics.Bitmap
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Canvas
@@ -23,26 +29,18 @@ import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.ImageBitmap
-import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.unit.IntOffset
-import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import io.github.theosmanyildirim.tuzion.R
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.delay
-import kotlin.math.roundToInt
 
 private object StudioTokens {
     val gap = 16.dp
@@ -63,14 +61,6 @@ private object StudioTokens {
 private enum class Page(val title: Int) {
     LIBRARY(R.string.nav_library), PLAYLISTS(R.string.nav_playlists), SETTINGS(R.string.nav_settings)
 }
-private sealed interface Preview {
-    data object Loading : Preview
-    data object Missing : Preview
-    data class Ready(val photo: Bitmap) : Preview {
-        val bitmap = photo.asImageBitmap()
-    }
-}
-
 @Composable
 internal fun Studio(resumeRevision: Int, onThemeChanged: (Boolean) -> Unit) {
     val context = LocalContext.current
@@ -84,12 +74,56 @@ internal fun Studio(resumeRevision: Int, onThemeChanged: (Boolean) -> Unit) {
     var activeRevision by remember { mutableIntStateOf(0) }
     var importRevision by remember { mutableIntStateOf(0) }
     var effectDirty by remember { mutableStateOf(false) }
+    var editorOpen by rememberSaveable { mutableStateOf(false) }
     var pendingApplyUri by rememberSaveable { mutableStateOf<String?>(null) }
+    // Not reconstructed from a mutable library item after activity/process recreation.
+    var pendingSnapshot by remember { mutableStateOf<LocalItem?>(null) }
     val snack = remember { SnackbarHostState() }
     val scope = rememberCoroutineScope()
     val dark = theme == "dark" || (theme != "light" && isSystemInDarkTheme())
     SideEffect { onThemeChanged(dark) }
     val item = items.firstOrNull { it.uri == selected }
+    val editing = page == Page.LIBRARY && editorOpen && item != null
+    var photoLoading by remember(editing, selected, importRevision, resumeRevision) { mutableStateOf(editing) }
+    // Key the state object itself, not just the producer coroutine. A newly
+    // selected item must never see the previous item's decoded bitmap.
+    val photo by key(editing, selected, item?.kind, importRevision, resumeRevision) {
+        produceState<Bitmap?>(null) {
+            if (editing && item != null) value = store.preview(item)
+            photoLoading = false
+        }
+    }
+    var project by remember(selected, editorOpen, importRevision) { mutableStateOf<RegionProject?>(null) }
+    var savedProject by remember(selected, editorOpen, importRevision) { mutableStateOf<RegionProject?>(null) }
+    var regionError by remember(selected, editorOpen, importRevision) { mutableStateOf(false) }
+    var savingRegion by remember(selected, editorOpen, importRevision) { mutableStateOf(false) }
+    var paintBusy by remember(selected, editorOpen) { mutableStateOf(false) }
+    var loadRetry by remember(selected, editorOpen) { mutableIntStateOf(0) }
+    val regionWrite = remember(store) { Mutex() }
+    val regional = remember(project) { project?.toRenderInput() ?: RegionRenderInput() }
+    val aspectMatches = project?.let { current ->
+        photo?.let { image -> item != null && regionMatches(current, item.uri, image.width, image.height) }
+    } == true
+    val regionReady = item?.kind != "photo" || (aspectMatches && !photoLoading && !regionError)
+    LaunchedEffect(editing, selected, photo, loadRetry, importRevision) {
+        val target = item ?: return@LaunchedEffect
+        val image = photo ?: return@LaunchedEffect
+        if (!editing || target.kind != "photo") return@LaunchedEffect
+        val current = project
+        if (current != null) {
+            if (!regionMatches(current, target.uri, image.width, image.height)) regionError = true
+            return@LaunchedEffect
+        }
+        try {
+            val loaded = store.loadRegion(target, image.width, image.height)
+            if (selected == target.uri && editorOpen && project == null) {
+                project = loaded
+                savedProject = loaded
+                regionError = false
+            }
+        } catch (e: CancellationException) { throw e }
+        catch (_: Exception) { if (selected == target.uri) regionError = true }
+    }
 
     fun notify(message: Int) { scope.launch { snack.showSnackbar(resources.getString(message)) } }
     fun commitDraft() {
@@ -97,15 +131,65 @@ internal fun Studio(resumeRevision: Int, onThemeChanged: (Boolean) -> Unit) {
         items.firstOrNull { it.uri == selected }?.let { store.saveDraft(it, items) }
         effectDirty = false
     }
-    fun stageEffects(value: LocalItem) {
+    fun stageEdit(value: LocalItem) {
         val n = value.normalized()
         if (selected != n.uri) return
-        items = items.map { if (it.uri == n.uri) it.copy(effects = n.effects) else it }
+        items = items.map { if (it.uri == n.uri) n.copy(regionSnapshot = it.regionSnapshot) else it }
         effectDirty = true
+    }
+    // Serialize immutable writes; a superseded write may leave an unreferenced immutable file,
+    // but cannot overwrite the current item or publish any active pointer.
+    suspend fun flushRegion(): Boolean = regionWrite.withLock {
+        val target = items.firstOrNull { it.uri == selected } ?: return@withLock false
+        if (target.kind != "photo") return@withLock true
+        val snapshot = project ?: return@withLock false
+        val image = photo ?: return@withLock false
+        if (!regionMatches(snapshot, target.uri, image.width, image.height)) {
+            regionError = true
+            return@withLock false
+        }
+        if (savedProject === snapshot) {
+            regionError = false
+            return@withLock true
+        }
+        savingRegion = true
+        try {
+            val token = store.prepareRegion(snapshot)
+            if (selected != target.uri || !editorOpen || project !== snapshot) return@withLock false
+            val updated = items.firstOrNull { it.uri == target.uri }?.copy(regionSnapshot = token)
+                ?: return@withLock false
+            items = items.map { if (it.uri == updated.uri) updated else it }
+            store.saveDraft(updated, items)
+            savedProject = snapshot
+            regionError = false
+            effectDirty = false
+            true
+        } catch (e: CancellationException) { throw e }
+        catch (_: Exception) {
+            if (selected == target.uri && project === snapshot) regionError = true
+            false
+        } finally { savingRegion = false }
+    }
+
+    fun stageRegion(next: RegionProject) {
+        val prior = project ?: return
+        if (next.sourceId != selected || next.sourceWidth != prior.sourceWidth ||
+            next.sourceHeight != prior.sourceHeight || busy || pendingApplyUri != null) return
+        project = next
+    }
+    LaunchedEffect(project, editorOpen, photo) {
+        if (editorOpen && photo != null && project != null && project !== savedProject) {
+            delay(450)
+            flushRegion()
+        }
+    }
+    fun retryRegion() {
+        if (project == null) { regionError = false; loadRetry++ }
+        else scope.launch { flushRegion() }
     }
     // Slider movement updates the scene immediately. Persist on release, with a trailing
     // debounce for accessibility actions or interrupted gestures.
-    LaunchedEffect(item?.effects, selected, effectDirty) {
+    LaunchedEffect(item, selected, effectDirty) {
         if (effectDirty) { delay(350); commitDraft() }
     }
     fun change(value: LocalItem) {
@@ -123,7 +207,7 @@ internal fun Studio(resumeRevision: Int, onThemeChanged: (Boolean) -> Unit) {
                 busy = true
                 try {
                     when (val imported = store.importItem(uri, data?.flags ?: 0, items)) {
-                        is ImportResult.Success -> { change(imported.item); importRevision++ }
+                        is ImportResult.Success -> { change(imported.item); importRevision++; editorOpen = true }
                         is ImportResult.Error -> notify(when (imported.failure) {
                             ImportFailure.INVALID -> R.string.import_invalid
                             ImportFailure.PERMISSION -> R.string.import_permission
@@ -168,22 +252,27 @@ internal fun Studio(resumeRevision: Int, onThemeChanged: (Boolean) -> Unit) {
         }
     }
     val wallpaperPicker = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
-        val snapshot = items.firstOrNull { it.uri == pendingApplyUri }
+        val wasPending = pendingApplyUri
+        val snapshot = confirmedSnapshot(pendingSnapshot, wasPending,
+            wasPending != null && (result.resultCode == Activity.RESULT_OK || installed()))
         pendingApplyUri = null
-        // Some OEM previews report CANCELED even after installing a new component.
-        // This chooser is launched only if our component was not already installed.
-        if (snapshot != null && (result.resultCode == Activity.RESULT_OK || installed())) {
-            commitSelection(snapshot)
-        } else if (snapshot != null) {
-            notify(R.string.apply_not_confirmed)
-        }
+        pendingSnapshot = null
+        if (snapshot != null) commitSelection(snapshot)
+        else if (wasPending != null) notify(R.string.apply_not_confirmed)
     }
-    val applyWallpaper: (LocalItem) -> Unit = { snapshot ->
+    val applyWallpaper: (LocalItem) -> Unit = apply@{ requested ->
+        if (busy || paintBusy || pendingApplyUri != null || !regionReady || regional.overflowIds.isNotEmpty())
+            return@apply
         commitDraft()
         scope.launch {
             busy = true
             try {
-                if (!store.canRead(snapshot)) {
+                if (selected != requested.uri || paintBusy || !flushRegion()) {
+                    notify(R.string.region_save_error)
+                    return@launch
+                }
+                val snapshot = items.firstOrNull { it.uri == requested.uri } ?: return@launch
+                if (!regional.overflowIds.isEmpty() || !store.canRead(snapshot)) {
                     notify(R.string.save_failed)
                 } else if (installed()) {
                     // Existing wallpaper: one explicit tap changes the active scene, no system chooser.
@@ -191,6 +280,7 @@ internal fun Studio(resumeRevision: Int, onThemeChanged: (Boolean) -> Unit) {
                     activeRevision++
                     notify(if (ok) R.string.saved_active else R.string.save_failed)
                 } else {
+                    pendingSnapshot = snapshot
                     pendingApplyUri = snapshot.uri
                     store.saveDraft(snapshot, items)
                     wallpaperPicker.launch(Intent(WallpaperManager.ACTION_CHANGE_LIVE_WALLPAPER)
@@ -198,26 +288,45 @@ internal fun Studio(resumeRevision: Int, onThemeChanged: (Boolean) -> Unit) {
                 }
             } catch (_: android.content.ActivityNotFoundException) {
                 pendingApplyUri = null
+                pendingSnapshot = null
                 notify(R.string.service_unavailable)
             } catch (_: SecurityException) {
                 pendingApplyUri = null
+                pendingSnapshot = null
                 notify(R.string.service_unavailable)
             } finally { busy = false }
         }
     }
+    fun closeEditor() {
+        if (busy || paintBusy || pendingApplyUri != null) return
+        commitDraft()
+        scope.launch {
+            busy = true
+            try {
+                // A corrupt snapshot stays referenced; only a dirty unsaved project must
+                // prevent leaving. Back is not a destructive recovery action.
+                if (project !== savedProject && !flushRegion()) notify(R.string.region_save_error)
+                else editorOpen = false
+            } finally { busy = false }
+        }
+    }
+    val flushDraft by rememberUpdatedState<() -> Unit>({ commitDraft() })
+    DisposableEffect(store) { onDispose { flushDraft() } }
+    BackHandler(enabled = editing) { if (!busy && !paintBusy && pendingApplyUri == null) closeEditor() }
     MaterialTheme(colorScheme = if (dark) StudioTokens.dark else StudioTokens.light) {
         Scaffold(
             snackbarHost = { SnackbarHost(snack) },
             bottomBar = {
                 Column(Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.surface)) {
-                    if (page == Page.LIBRARY && item != null) {
+                    if (editing && item != null) {
                         Button(onClick = { applyWallpaper(item) },
-                            enabled = !busy && pendingApplyUri == null,
+                            enabled = !busy && !paintBusy && !savingRegion && pendingApplyUri == null &&
+                                regionReady && regional.overflowIds.isEmpty(),
                             modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp)) {
                             Text(stringResource(R.string.apply_wallpaper))
                         }
                     }
-                NavigationBar(containerColor = MaterialTheme.colorScheme.surfaceVariant,
+                if (!editing) NavigationBar(containerColor = MaterialTheme.colorScheme.surfaceVariant,
                     contentColor = MaterialTheme.colorScheme.onSurfaceVariant) {
                     Page.entries.forEach { destination ->
                         NavigationBarItem(selected = page == destination, onClick = { page = destination },
@@ -234,49 +343,25 @@ internal fun Studio(resumeRevision: Int, onThemeChanged: (Boolean) -> Unit) {
                 }
             }
         ) { insets ->
-            BoxWithConstraints(Modifier.fillMaxSize().padding(insets)) {
-                val wide = maxWidth >= 660.dp
+            Box(Modifier.fillMaxSize().padding(insets)) {
                 when (page) {
                     Page.LIBRARY -> {
-                        // Re-read active state on explicit save or return from another activity.
-                        val active = remember(item, activeRevision, resumeRevision) { item?.let(store::activeMatches) == true }
-                        if (wide) {
-                            Row(Modifier.fillMaxSize().padding(horizontal = StudioTokens.inset),
-                                horizontalArrangement = Arrangement.spacedBy(StudioTokens.gap)) {
-                                Column(Modifier.weight(.9f).fillMaxHeight().verticalScroll(rememberScrollState()),
-                                    verticalArrangement = Arrangement.spacedBy(StudioTokens.gap)) {
-                                    LibraryHeader(items.size, busy, openPicker)
-                                    LibraryItems(items, selected, busy, ::change)
-                                    Spacer(Modifier.height(StudioTokens.gap))
-                                }
-                                Column(Modifier.weight(1.1f).fillMaxHeight().verticalScroll(rememberScrollState()),
-                                    verticalArrangement = Arrangement.spacedBy(StudioTokens.gap)) {
-                                    Spacer(Modifier.height(8.dp))
-                                    if (item != null) key(item.uri) {
-                                        Editor(item, resumeRevision, importRevision, store, active, busy, ::change, ::stageEffects, ::commitDraft)
-                                    } else EmptyLibrary()
-                                    Spacer(Modifier.height(StudioTokens.gap))
-                                }
-                            }
+                        if (editing && item != null) key(item.uri) {
+                            val active = remember(item, activeRevision, resumeRevision) { store.activeMatches(item) }
+                            FullPhotoEditor(item, photo, photoLoading, project, regional, regionError,
+                                savingRegion || project !== savedProject, active,
+                                busy || pendingApplyUri != null, paintBusy, ::closeEditor, ::stageEdit,
+                                ::commitDraft, ::stageRegion, { paintBusy = it }, ::retryRegion)
                         } else {
-                            Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 10.dp),
-                                verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                                if (item == null) {
-                                    LibraryHeader(items.size, busy, openPicker)
-                                    EmptyLibrary()
-                                } else {
-                                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.SpaceBetween) {
-                                        Text(stringResource(R.string.nav_library), style = MaterialTheme.typography.titleLarge)
-                                        TextButton(onClick = openPicker, enabled = !busy) {
-                                            Text(stringResource(R.string.add_media))
-                                        }
-                                    }
-                                    key(item.uri) {
-                                        Editor(item, resumeRevision, importRevision, store, active, busy, ::change, ::stageEffects, ::commitDraft)
-                                    }
+                            Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())
+                                .padding(horizontal = StudioTokens.inset, vertical = 12.dp),
+                                verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                                LibraryHeader(items.size, busy, openPicker)
+                                if (items.isEmpty()) EmptyLibrary()
+                                LibraryItems(items, selected, busy) { chosen ->
+                                    change(chosen)
+                                    editorOpen = true
                                 }
-                                LibraryItems(items, selected, busy, ::change)
                             }
                         }
                     }
@@ -357,7 +442,7 @@ private fun EmptyLibrary() {
     }
 }
 @Composable
-private fun itemName(item: LocalItem): String =
+internal fun itemName(item: LocalItem): String =
     item.name.ifBlank { stringResource(if (item.kind == "photo") R.string.photo else R.string.video) }
 
 @Composable
@@ -378,143 +463,6 @@ private fun LibraryItems(items: List<LocalItem>, selected: String?, busy: Boolea
 }
 
 @Composable
-private fun Editor(item: LocalItem, resumeRevision: Int, importRevision: Int, store: SelectionStore,
-                   active: Boolean, busy: Boolean, onChange: (LocalItem) -> Unit,
-                   onEffectEdit: (LocalItem) -> Unit, onEffectCommit: () -> Unit) {
-    var scrub by rememberSaveable { mutableFloatStateOf(0f) }
-    var landscape by rememberSaveable { mutableStateOf(false) }
-    var testing by rememberSaveable { mutableStateOf(false) }
-    var advanced by rememberSaveable { mutableStateOf(false) }
-    val configuration = LocalConfiguration.current
-    val ratio = minOf(configuration.screenWidthDp, configuration.screenHeightDp).toFloat() /
-        maxOf(configuration.screenWidthDp, configuration.screenHeightDp).coerceAtLeast(1)
-    val aspect = if (landscape) 1f / ratio.coerceAtLeast(.3f) else ratio.coerceAtLeast(.3f)
-    val preview by produceState<Preview>(Preview.Loading, item.uri, item.kind, resumeRevision, importRevision) {
-        value = Preview.Loading
-        val bitmap: Bitmap? = store.preview(item)
-        value = if (bitmap == null) Preview.Missing else Preview.Ready(bitmap)
-    }
-    val ready = preview as? Preview.Ready
-    val horizontal = ready?.bitmap?.let { it.width.toFloat() / it.height > aspect + .001f } == true
-    val vertical = ready?.bitmap?.let { it.width.toFloat() / it.height < aspect - .001f } == true
-    val chipColors = FilterChipDefaults.filterChipColors(
-        selectedContainerColor = MaterialTheme.colorScheme.primaryContainer,
-        selectedLabelColor = MaterialTheme.colorScheme.onPrimaryContainer)
-    Card(shape = RoundedCornerShape(20.dp),
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant)) {
-        Column(Modifier.fillMaxWidth().padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            Text(itemName(item), style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
-            Text(stringResource(if (active) R.string.active_matches else if (item.kind == "video") R.string.video_still else R.string.photo_preview),
-                style = MaterialTheme.typography.labelMedium)
-            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                FilterChip(selected = !landscape, onClick = { landscape = false },
-                    colors = chipColors, label = { Text(stringResource(R.string.portrait)) })
-                FilterChip(selected = landscape, onClick = { landscape = true },
-                    colors = chipColors, label = { Text(stringResource(R.string.landscape)) })
-            }
-            when (val p = preview) {
-                Preview.Loading -> Box(Modifier.fillMaxWidth().height(96.dp), contentAlignment = Alignment.Center) { CircularProgressIndicator() }
-                Preview.Missing -> Text(stringResource(R.string.preview_missing), style = MaterialTheme.typography.bodySmall)
-                is Preview.Ready -> {
-                    if (!testing) {
-                        if (item.kind == "photo") {
-                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly,
-                                verticalAlignment = Alignment.Top) {
-                                FrameTile(p.bitmap, item, 0f, aspect, R.string.left_page)
-                                FrameTile(p.bitmap, item, 1f, aspect, R.string.right_page)
-                            }
-                            Panorama(p.bitmap, item, 0f, aspect, showLegend = false)
-                            if (horizontal) {
-                                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                                    Column(Modifier.weight(1f)) {
-                                        SliderControl(R.string.left_page, item.start,
-                                            { onChange(item.copy(start = minOf(it, item.end))) }, busy)
-                                    }
-                                    Column(Modifier.weight(1f)) {
-                                        SliderControl(R.string.right_page, item.end,
-                                            { onChange(item.copy(end = maxOf(it, item.start))) }, busy)
-                                    }
-                                }
-                            }
-                            if (vertical) SliderControl(R.string.vertical_anchor, item.y, { onChange(item.copy(y = it)) }, busy)
-                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(4.dp),
-                                verticalAlignment = Alignment.CenterVertically) {
-                                TextButton(onClick = { onChange(item.copy(start = 0f, end = 1f, y = .5f)) },
-                                    enabled = !busy && horizontal, modifier = Modifier.weight(1f)) {
-                                    Text(stringResource(R.string.full_scroll))
-                                }
-                                TextButton(onClick = { onChange(item.copy(start = .5f, end = .5f, y = .5f)) },
-                                    enabled = !busy, modifier = Modifier.weight(1f)) {
-                                    Text(stringResource(R.string.reset_crop))
-                                }
-                            }
-                        } else {
-                            Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
-                                FrameTile(p.bitmap, item, 0f, aspect, R.string.video_still)
-                            }
-                            Text(stringResource(R.string.video_crop_later), style = MaterialTheme.typography.bodySmall)
-                            if (horizontal) {
-                                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                                    Column(Modifier.weight(1f)) {
-                                        SliderControl(R.string.left_page, item.start, { onChange(item.copy(start = minOf(it, item.end))) }, busy)
-                                    }
-                                    Column(Modifier.weight(1f)) {
-                                        SliderControl(R.string.right_page, item.end, { onChange(item.copy(end = maxOf(it, item.start))) }, busy)
-                                    }
-                                }
-                            }
-                            if (vertical) SliderControl(R.string.vertical_anchor, item.y, { onChange(item.copy(y = it)) }, busy)
-                        }
-                    } else {
-                        Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
-                            FrameTile(p.bitmap, item, scrub, aspect, R.string.scrub)
-                        }
-                        SliderControl(R.string.scrub, scrub, { scrub = it }, busy)
-                        Text(stringResource(R.string.crop_hint), style = MaterialTheme.typography.bodySmall)
-                    }
-                    if (horizontal && item.kind == "photo") {
-                        OutlinedButton(onClick = { testing = !testing; scrub = 0f }, modifier = Modifier.fillMaxWidth()) {
-                            Text(stringResource(if (testing) R.string.edit_framing else R.string.test_scroll))
-                        }
-                    }
-                }
-            }
-            TextButton(onClick = { advanced = !advanced }, modifier = Modifier.align(Alignment.CenterHorizontally)) {
-                Text(stringResource(R.string.advanced_settings))
-            }
-            if (advanced) {
-                Text(stringResource(R.string.fps_title), style = MaterialTheme.typography.labelLarge)
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    listOf(15, 30, 60).forEach { fps ->
-                        FilterChip(selected = item.fps == fps, enabled = !busy, colors = chipColors,
-                            onClick = { onChange(item.copy(fps = fps)) },
-                            label = { Text(stringResource(R.string.fps_value, fps)) })
-                    }
-                }
-                Text(stringResource(R.string.fps_hint), style = MaterialTheme.typography.bodySmall)
-            }
-        }
-    }
-    if (item.kind == "photo") {
-        PhotoEffectsEditor(item, ready?.photo, aspect, if (testing) scrub else 0f, busy,
-            { effects -> onEffectEdit(item.copy(effects = effects)) }, onEffectCommit)
-    }
-}
-
-@Composable
-private fun FrameTile(image: ImageBitmap, item: LocalItem, scrub: Float, aspect: Float, label: Int) {
-    Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(2.dp)) {
-        val description = stringResource(label)
-        Box(Modifier.height(if (aspect > 1f) 56.dp else 128.dp).aspectRatio(aspect, matchHeightConstraintsFirst = true)
-            .clip(RoundedCornerShape(10.dp)).background(MaterialTheme.colorScheme.surface)
-            .semantics { contentDescription = description }) {
-            CropCanvas(image, item, scrub)
-        }
-        Text(description, style = MaterialTheme.typography.labelMedium, maxLines = 1)
-    }
-}
-
-@Composable
 private fun ChoiceRow(label: String, selected: Boolean, enabled: Boolean, onClick: () -> Unit) {
     Row(Modifier.fillMaxWidth().heightIn(min = 48.dp).selectable(selected = selected, enabled = enabled,
         role = Role.RadioButton, onClick = onClick), verticalAlignment = Alignment.CenterVertically) {
@@ -522,56 +470,4 @@ private fun ChoiceRow(label: String, selected: Boolean, enabled: Boolean, onClic
         Spacer(Modifier.width(12.dp))
         Text(label)
     }
-}
-@Composable
-private fun SliderControl(label: Int, value: Float, onChange: (Float) -> Unit, busy: Boolean) {
-    val text = stringResource(label)
-    Text(stringResource(R.string.slider_value, text, (value * 100).roundToInt()), style = MaterialTheme.typography.labelLarge)
-    Slider(value = value, onValueChange = onChange, enabled = !busy,
-        modifier = Modifier.fillMaxWidth().semantics { contentDescription = text },
-        colors = SliderDefaults.colors(inactiveTrackColor = MaterialTheme.colorScheme.outlineVariant))
-}
-
-private data class Crop(val x: Float, val y: Float, val w: Float, val h: Float)
-private fun crop(image: ImageBitmap, aspect: Float, x: Float, y: Float): Crop {
-    val iw = image.width.toFloat(); val ih = image.height.toFloat()
-    val w = minOf(iw, ih * aspect); val h = minOf(ih, iw / aspect)
-    return Crop((iw - w) * LocalItem.anchor(x), (ih - h) * LocalItem.anchor(y), w, h)
-}
-@Composable
-private fun CropCanvas(image: ImageBitmap, item: LocalItem, scrub: Float) {
-    Canvas(Modifier.fillMaxSize()) {
-        if (size.width <= 0f || size.height <= 0f) return@Canvas
-        val rect = crop(image, size.width / size.height, item.start + (item.end - item.start) * scrub, item.y)
-        val sw = rect.w.roundToInt().coerceIn(1, image.width)
-        val sh = rect.h.roundToInt().coerceIn(1, image.height)
-        drawImage(image, srcOffset = IntOffset(rect.x.roundToInt().coerceIn(0, image.width - sw),
-            rect.y.roundToInt().coerceIn(0, image.height - sh)), srcSize = IntSize(sw, sh),
-            dstSize = IntSize(size.width.roundToInt().coerceAtLeast(1), size.height.roundToInt().coerceAtLeast(1)))
-    }
-}
-@Composable
-private fun Panorama(image: ImageBitmap, item: LocalItem, scrub: Float, aspect: Float, showLegend: Boolean = true) {
-    val label = stringResource(R.string.panorama_description)
-    val currentColor = MaterialTheme.colorScheme.primary
-    Canvas(Modifier.fillMaxWidth().height(82.dp).clip(RoundedCornerShape(10.dp)).background(MaterialTheme.colorScheme.surface)
-        .semantics { contentDescription = label }) {
-        if (size.width <= 0f || size.height <= 0f) return@Canvas
-        val scale = minOf(size.width / image.width, size.height / image.height)
-        val w = (image.width * scale).roundToInt().coerceAtLeast(1)
-        val h = (image.height * scale).roundToInt().coerceAtLeast(1)
-        val ox = ((size.width - w) / 2).roundToInt(); val oy = ((size.height - h) / 2).roundToInt()
-        drawImage(image, srcOffset = IntOffset.Zero, srcSize = IntSize(image.width, image.height), dstOffset = IntOffset(ox, oy), dstSize = IntSize(w, h))
-        fun outline(anchor: Float, color: Color, thickness: Float) {
-            val c = crop(image, aspect, anchor, item.y)
-            val top = Offset(ox + c.x * scale, oy + c.y * scale)
-            val dims = Size(c.w * scale, c.h * scale)
-            drawRect(Color.Black, top, dims, style = Stroke(thickness + 2.dp.toPx()))
-            drawRect(color, top, dims, style = Stroke(thickness))
-        }
-        outline(item.start, Color.White, 1.dp.toPx())
-        outline(item.end, Color(0xFFFFD583), 1.dp.toPx())
-        if (showLegend) outline(item.start + (item.end - item.start) * scrub, currentColor, 2.dp.toPx())
-    }
-    if (showLegend) Text(stringResource(R.string.panorama_legend), style = MaterialTheme.typography.bodySmall)
 }
