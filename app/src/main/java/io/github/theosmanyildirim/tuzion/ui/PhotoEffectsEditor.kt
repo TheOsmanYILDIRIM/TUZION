@@ -14,18 +14,20 @@ import io.github.theosmanyildirim.tuzion.R
 import io.github.theosmanyildirim.tuzion.graphics.PhotoScene
 import io.github.theosmanyildirim.tuzion.graphics.LivePhotoPreview
 import io.github.theosmanyildirim.tuzion.graphics.LivePhotoPreviewStatus
+import io.github.theosmanyildirim.tuzion.regional.RegionRenderInput
+import androidx.compose.foundation.background
 import kotlin.math.abs
 import kotlin.math.roundToInt
 
 private enum class ColorParameter(val label: Int, val range: ClosedFloatingPointRange<Float>,
-    val identity: Float, val connected: Boolean = true) {
+    val identity: Float) {
     EXPOSURE(R.string.fx_exposure, -2f..2f, 0f),
     SATURATION(R.string.fx_saturation, 0f..2f, 1f),
     VIGNETTE(R.string.fx_vignette, 0f..1f, 0f),
-    CONTRAST(R.string.fx_contrast, 0f..2f, 1f, false),
-    TEMPERATURE(R.string.fx_temperature, -1f..1f, 0f, false),
-    SHADOWS(R.string.fx_shadows, -1f..1f, 0f, false),
-    HIGHLIGHTS(R.string.fx_highlights, -1f..1f, 0f, false);
+    CONTRAST(R.string.fx_contrast, 0f..2f, 1f),
+    TEMPERATURE(R.string.fx_temperature, -1f..1f, 0f),
+    SHADOWS(R.string.fx_shadows, -1f..1f, 0f),
+    HIGHLIGHTS(R.string.fx_highlights, -1f..1f, 0f);
 
     fun value(fx: PhotoEffects) = when (this) {
         EXPOSURE -> fx.exposure
@@ -66,12 +68,10 @@ internal fun PhotoEffectsEditor(fx: PhotoEffects, enabled: Boolean,
         }
     }
     ColorParameter.entries.forEach { parameter ->
-        if (parameter == ColorParameter.CONTRAST) Text(stringResource(R.string.editor_color_pending),
-            style = MaterialTheme.typography.bodySmall)
         val value = parameter.value(fx)
         val display = if (parameter == ColorParameter.EXPOSURE) stringResource(R.string.fx_ev_value, value)
             else stringResource(R.string.fx_decimal_value, value)
-        EffectSlider(parameter.label, display, value, parameter.range, enabled && parameter.connected,
+        EffectSlider(parameter.label, display, value, parameter.range, enabled,
             { onEdit(parameter.edit(fx, it)) }, onCommit)
     }
 }
@@ -116,7 +116,7 @@ private fun EffectSlider(label: Int, display: String, value: Float, range: Close
         modifier = Modifier.fillMaxWidth().semantics { contentDescription = name })
 }
 
-/** Actual existing GLES preview; the new four color fields are deliberately not mapped yet. */
+/** Actual existing GLES preview with extended grading. */
 @Composable
 internal fun PhotoEffectPreviewSlot(photo: Bitmap, scene: PhotoScene, fps: Int, modifier: Modifier = Modifier) {
     var status by remember(photo) { mutableStateOf(LivePhotoPreviewStatus.PREPARING) }
@@ -125,4 +125,19 @@ internal fun PhotoEffectPreviewSlot(photo: Bitmap, scene: PhotoScene, fps: Int, 
         if (status == LivePhotoPreviewStatus.RENDERED) Modifier.semantics { contentDescription = description }
         else Modifier
     )) { status = it }
+}
+
+/** Coordinator replaces the body with RegionalLivePhotoPreview after A2 is merged.
+ * Until then only the existing global scene is rendered and the missing local playback is explicit.
+ */
+@Composable
+internal fun RegionalPreviewSlot(photo: Bitmap, scene: PhotoScene, fps: Int,
+    regional: RegionRenderInput, modifier: Modifier = Modifier) {
+    Box(modifier) {
+        PhotoEffectPreviewSlot(photo, scene, fps, Modifier.fillMaxSize())
+        if (regional.animationActive || regional.overflowIds.isNotEmpty()) {
+            Text(stringResource(R.string.region_playback_pending), style = MaterialTheme.typography.labelMedium,
+                modifier = Modifier.align(Alignment.BottomCenter).background(MaterialTheme.colorScheme.surface).padding(6.dp))
+        }
+    }
 }

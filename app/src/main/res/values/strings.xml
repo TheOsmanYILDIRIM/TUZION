@@ -118,4 +118,12 @@
     <string name="editor_legacy_reset">Reset legacy effects</string>
     <string name="editor_source_original">Original source framing</string>
     <string name="editor_color_preview">Photo color preview</string>
+    <string name="region_load_error">Saved regional project cannot be opened. Retry; saved data is retained.</string>
+    <string name="region_save_error">Regional changes could not be saved (storage or source error). Changes are retained in the editor; retry.</string>
+    <string name="region_retry">Retry</string>
+    <string name="region_unsaved">Saving regional changes…</string>
+    <string name="region_apply_overflow">Only one active motion and one emitter can render. Disable extra layers before applying.</string>
+    <string name="region_paint_mode">Paint mask</string>
+    <string name="region_playback_mode">Effect playback</string>
+    <string name="region_playback_pending">Regional playback is not connected in this build; global effects only.</string>
 </resources>

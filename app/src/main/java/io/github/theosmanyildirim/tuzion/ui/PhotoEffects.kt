@@ -34,7 +34,6 @@ internal data class PhotoEffects(
         highlights = finite(highlights, -1f, 1f, 0f),
     )
 
-    // New grading fields are persisted now; coordinator binds them to the extended shader API.
     val legacyWindPresent: Boolean get() = windAmplitude != 0f || windPeriod != 4f
     val legacyDustPresent: Boolean get() = dustCount != 0 || dustOpacity != .25f || dustRadius != 3f || dustSeed != 0
     val legacyPresent: Boolean get() = legacyWindPresent || legacyDustPresent
@@ -47,7 +46,8 @@ internal data class PhotoEffects(
         PhotoScene(crop = crop, exposure = it.exposure, saturation = it.saturation,
             vignette = it.vignette, windAmplitude = it.windAmplitude, windPeriodSeconds = it.windPeriod,
             dustCount = it.dustCount, dustOpacity = it.dustOpacity, dustRadius = it.dustRadius,
-            dustSeed = it.dustSeed)
+            dustSeed = it.dustSeed, contrast = it.contrast, temperature = it.temperature,
+            shadows = it.shadows, highlights = it.highlights)
     }
 
     /** Same field names in library JSON and prefixed selection snapshots. Float/Int types retained. */

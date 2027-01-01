@@ -1,6 +1,13 @@
 package io.github.theosmanyildirim.tuzion.ui
 
 import android.app.Activity
+import android.graphics.Bitmap
+import io.github.theosmanyildirim.tuzion.regional.RegionProject
+import io.github.theosmanyildirim.tuzion.regional.RegionRenderInput
+import io.github.theosmanyildirim.tuzion.regional.toRenderInput
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import android.app.WallpaperManager
 import android.content.ComponentName
 import android.content.Intent
@@ -69,11 +76,48 @@ internal fun Studio(resumeRevision: Int, onThemeChanged: (Boolean) -> Unit) {
     var effectDirty by remember { mutableStateOf(false) }
     var editorOpen by rememberSaveable { mutableStateOf(false) }
     var pendingApplyUri by rememberSaveable { mutableStateOf<String?>(null) }
+    // Not reconstructed from a mutable library item after activity/process recreation.
+    var pendingSnapshot by remember { mutableStateOf<LocalItem?>(null) }
     val snack = remember { SnackbarHostState() }
     val scope = rememberCoroutineScope()
     val dark = theme == "dark" || (theme != "light" && isSystemInDarkTheme())
     SideEffect { onThemeChanged(dark) }
     val item = items.firstOrNull { it.uri == selected }
+    val editing = page == Page.LIBRARY && editorOpen && item != null
+    var photoLoading by remember(editing, selected, importRevision, resumeRevision) { mutableStateOf(editing) }
+    val photo by produceState<Bitmap?>(null, editing, selected, item?.kind, importRevision, resumeRevision) {
+        value = null
+        if (editing && item != null) value = store.preview(item)
+        photoLoading = false
+    }
+    var project by remember(selected, editorOpen, importRevision) { mutableStateOf<RegionProject?>(null) }
+    var savedProject by remember(selected, editorOpen, importRevision) { mutableStateOf<RegionProject?>(null) }
+    var regionError by remember(selected, editorOpen, importRevision) { mutableStateOf(false) }
+    var savingRegion by remember(selected, editorOpen, importRevision) { mutableStateOf(false) }
+    var paintBusy by remember(selected, editorOpen) { mutableStateOf(false) }
+    var loadRetry by remember(selected, editorOpen) { mutableIntStateOf(0) }
+    val regionWrite = remember(store) { Mutex() }
+    val regional = remember(project) { project?.toRenderInput() ?: RegionRenderInput() }
+    val regionReady = item?.kind != "photo" || (project != null && photo != null && !photoLoading && !regionError)
+    LaunchedEffect(editing, selected, photo, loadRetry, importRevision) {
+        val target = item ?: return@LaunchedEffect
+        val image = photo ?: return@LaunchedEffect
+        if (!editing || target.kind != "photo") return@LaunchedEffect
+        val current = project
+        if (current != null) {
+            if (!regionMatches(current, target.uri, image.width, image.height)) regionError = true
+            return@LaunchedEffect
+        }
+        try {
+            val loaded = store.loadRegion(target, image.width, image.height)
+            if (selected == target.uri && editorOpen && project == null) {
+                project = loaded
+                savedProject = loaded
+                regionError = false
+            }
+        } catch (e: CancellationException) { throw e }
+        catch (_: Exception) { if (selected == target.uri) regionError = true }
+    }
 
     fun notify(message: Int) { scope.launch { snack.showSnackbar(resources.getString(message)) } }
     fun commitDraft() {
@@ -84,8 +128,52 @@ internal fun Studio(resumeRevision: Int, onThemeChanged: (Boolean) -> Unit) {
     fun stageEdit(value: LocalItem) {
         val n = value.normalized()
         if (selected != n.uri) return
-        items = items.map { if (it.uri == n.uri) n else it }
+        items = items.map { if (it.uri == n.uri) n.copy(regionSnapshot = it.regionSnapshot) else it }
         effectDirty = true
+    }
+    // Serialize immutable writes; a superseded write may leave an unreferenced immutable file,
+    // but cannot overwrite the current item or publish any active pointer.
+    suspend fun flushRegion(): Boolean = regionWrite.withLock {
+        val target = items.firstOrNull { it.uri == selected } ?: return@withLock false
+        if (target.kind != "photo") return@withLock true
+        val snapshot = project ?: return@withLock false
+        val image = photo ?: return@withLock false
+        if (!regionMatches(snapshot, target.uri, image.width, image.height)) return@withLock false
+        if (savedProject === snapshot) return@withLock !regionError
+        savingRegion = true
+        try {
+            val token = store.prepareRegion(snapshot)
+            if (selected != target.uri || !editorOpen || project !== snapshot) return@withLock false
+            val updated = items.firstOrNull { it.uri == target.uri }?.copy(regionSnapshot = token)
+                ?: return@withLock false
+            items = items.map { if (it.uri == updated.uri) updated else it }
+            store.saveDraft(updated, items)
+            savedProject = snapshot
+            regionError = false
+            effectDirty = false
+            true
+        } catch (e: CancellationException) { throw e }
+        catch (_: Exception) {
+            if (selected == target.uri && project === snapshot) regionError = true
+            false
+        } finally { savingRegion = false }
+    }
+
+    fun stageRegion(next: RegionProject) {
+        val prior = project ?: return
+        if (next.sourceId != selected || next.sourceWidth != prior.sourceWidth ||
+            next.sourceHeight != prior.sourceHeight || busy || pendingApplyUri != null) return
+        project = next
+    }
+    LaunchedEffect(project, editorOpen) {
+        if (editorOpen && project != null && project !== savedProject) {
+            delay(450)
+            flushRegion()
+        }
+    }
+    fun retryRegion() {
+        if (project == null) { regionError = false; loadRetry++ }
+        else scope.launch { flushRegion() }
     }
     // Slider movement updates the scene immediately. Persist on release, with a trailing
     // debounce for accessibility actions or interrupted gestures.
@@ -152,22 +240,25 @@ internal fun Studio(resumeRevision: Int, onThemeChanged: (Boolean) -> Unit) {
         }
     }
     val wallpaperPicker = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
-        val snapshot = items.firstOrNull { it.uri == pendingApplyUri }
+        val wasPending = pendingApplyUri
+        val snapshot = confirmedSnapshot(pendingSnapshot, wasPending,
+            wasPending != null && (result.resultCode == Activity.RESULT_OK || installed()))
         pendingApplyUri = null
-        // Some OEM previews report CANCELED even after installing a new component.
-        // This chooser is launched only if our component was not already installed.
-        if (snapshot != null && (result.resultCode == Activity.RESULT_OK || installed())) {
-            commitSelection(snapshot)
-        } else if (snapshot != null) {
-            notify(R.string.apply_not_confirmed)
-        }
+        pendingSnapshot = null
+        if (snapshot != null) commitSelection(snapshot)
+        else if (wasPending != null) notify(R.string.apply_not_confirmed)
     }
-    val applyWallpaper: (LocalItem) -> Unit = { snapshot ->
+    val applyWallpaper: (LocalItem) -> Unit = { requested ->
         commitDraft()
         scope.launch {
             busy = true
             try {
-                if (!store.canRead(snapshot)) {
+                if (selected != requested.uri || paintBusy || !flushRegion()) {
+                    notify(R.string.region_save_error)
+                    return@launch
+                }
+                val snapshot = items.firstOrNull { it.uri == requested.uri } ?: return@launch
+                if (!regional.overflowIds.isEmpty() || !store.canRead(snapshot)) {
                     notify(R.string.save_failed)
                 } else if (installed()) {
                     // Existing wallpaper: one explicit tap changes the active scene, no system chooser.
@@ -175,6 +266,7 @@ internal fun Studio(resumeRevision: Int, onThemeChanged: (Boolean) -> Unit) {
                     activeRevision++
                     notify(if (ok) R.string.saved_active else R.string.save_failed)
                 } else {
+                    pendingSnapshot = snapshot
                     pendingApplyUri = snapshot.uri
                     store.saveDraft(snapshot, items)
                     wallpaperPicker.launch(Intent(WallpaperManager.ACTION_CHANGE_LIVE_WALLPAPER)
@@ -182,18 +274,30 @@ internal fun Studio(resumeRevision: Int, onThemeChanged: (Boolean) -> Unit) {
                 }
             } catch (_: android.content.ActivityNotFoundException) {
                 pendingApplyUri = null
+                pendingSnapshot = null
                 notify(R.string.service_unavailable)
             } catch (_: SecurityException) {
                 pendingApplyUri = null
+                pendingSnapshot = null
                 notify(R.string.service_unavailable)
             } finally { busy = false }
         }
     }
-    val editing = page == Page.LIBRARY && editorOpen && item != null
-    fun closeEditor() { commitDraft(); editorOpen = false }
+    fun closeEditor() {
+        commitDraft()
+        scope.launch {
+            busy = true
+            try {
+                // A corrupt snapshot stays referenced; only a dirty unsaved project must
+                // prevent leaving. Back is not a destructive recovery action.
+                if (project !== savedProject && !flushRegion()) notify(R.string.region_save_error)
+                else editorOpen = false
+            } finally { busy = false }
+        }
+    }
     val flushDraft by rememberUpdatedState<() -> Unit>({ commitDraft() })
     DisposableEffect(store) { onDispose { flushDraft() } }
-    BackHandler(enabled = editing) { if (!busy && pendingApplyUri == null) closeEditor() }
+    BackHandler(enabled = editing) { if (!busy && !paintBusy && pendingApplyUri == null) closeEditor() }
     MaterialTheme(colorScheme = if (dark) StudioTokens.dark else StudioTokens.light) {
         Scaffold(
             snackbarHost = { SnackbarHost(snack) },
@@ -201,7 +305,8 @@ internal fun Studio(resumeRevision: Int, onThemeChanged: (Boolean) -> Unit) {
                 Column(Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.surface)) {
                     if (editing && item != null) {
                         Button(onClick = { applyWallpaper(item) },
-                            enabled = !busy && pendingApplyUri == null,
+                            enabled = !busy && !paintBusy && !savingRegion && pendingApplyUri == null &&
+                                regionReady && regional.overflowIds.isEmpty(),
                             modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp)) {
                             Text(stringResource(R.string.apply_wallpaper))
                         }
@@ -228,8 +333,10 @@ internal fun Studio(resumeRevision: Int, onThemeChanged: (Boolean) -> Unit) {
                     Page.LIBRARY -> {
                         if (editing && item != null) key(item.uri) {
                             val active = remember(item, activeRevision, resumeRevision) { store.activeMatches(item) }
-                            FullPhotoEditor(item, resumeRevision, importRevision, store, active,
-                                busy || pendingApplyUri != null, ::closeEditor, ::stageEdit, ::commitDraft)
+                            FullPhotoEditor(item, photo, photoLoading, project, regional, regionError,
+                                savingRegion || project !== savedProject, active,
+                                busy || pendingApplyUri != null, paintBusy, ::closeEditor, ::stageEdit,
+                                ::commitDraft, ::stageRegion, { paintBusy = it }, ::retryRegion)
                         } else {
                             Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())
                                 .padding(horizontal = StudioTokens.inset, vertical = 12.dp),

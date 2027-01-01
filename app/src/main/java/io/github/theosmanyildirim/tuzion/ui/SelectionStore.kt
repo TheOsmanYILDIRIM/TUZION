@@ -1,6 +1,10 @@
 package io.github.theosmanyildirim.tuzion.ui
 
 import android.content.Context
+import io.github.theosmanyildirim.tuzion.regional.RegionProject
+import io.github.theosmanyildirim.tuzion.regional.RegionStore
+import io.github.theosmanyildirim.tuzion.regional.RegionSnapshotRef
+import io.github.theosmanyildirim.tuzion.regional.toRenderInput
 import io.github.theosmanyildirim.tuzion.wallpaper.pageAnchors
 import android.content.Intent
 import android.graphics.Bitmap
@@ -20,13 +24,15 @@ import kotlinx.coroutines.withContext
 internal data class LocalItem(
     val uri: String, val name: String, val kind: String,
     val start: Float = .5f, val end: Float = .5f, val y: Float = .5f, val fps: Int = 30,
-    val effects: PhotoEffects = PhotoEffects()
+    val effects: PhotoEffects = PhotoEffects(),
+    val regionSnapshot: String? = null
 ) {
     fun normalized(): LocalItem {
         val (left, right) = pageAnchors(start, end)
         return copy(start = left, end = right, y = anchor(y),
             fps = fps.takeIf { it in listOf(15, 30, 60) } ?: 30,
-            effects = if (kind == "photo") effects.normalized() else PhotoEffects())
+            effects = if (kind == "photo") effects.normalized() else PhotoEffects(),
+            regionSnapshot = if (kind == "photo") regionSnapshot else null)
     }
     companion object {
         fun anchor(v: Float) = if (v.isFinite()) v.coerceIn(0f, 1f) else .5f
@@ -43,6 +49,7 @@ internal class SelectionStore(context: Context) {
     private val selection = app.getSharedPreferences("tuzion_selection_v1", Context.MODE_PRIVATE)
     private val library = app.getSharedPreferences("tuzion_library_v1", Context.MODE_PRIVATE)
     private val decodeLock = Mutex()
+    private val regions = RegionStore(app.filesDir)
     private val limit = 100
 
     fun list(): List<LocalItem> = try {
@@ -54,14 +61,18 @@ internal class SelectionStore(context: Context) {
             if (Uri.parse(uri).scheme != "content" || kind !in listOf("photo", "video")) null
             else LocalItem(uri, v.optString("name"), kind, v.optDouble("start", .5).toFloat(),
                 v.optDouble("end", .5).toFloat(), v.optDouble("y", .5).toFloat(),
-                v.optInt("fps", 30), PhotoEffects.read { key -> v.opt(key) }).normalized()
+                v.optInt("fps", 30), PhotoEffects.read { key -> v.opt(key) },
+                readRegionToken(v.opt("region_snapshot").takeUnless { it == JSONObject.NULL })).normalized()
         }.distinctBy { it.uri }.map { item ->
             // A persisted draft is the latest selected photo snapshot; legacy preferences
             // without effect keys leave the library record intact.
             val prefs = selection.all
-            if (item.kind == "photo" && prefs["draft_uri"] == item.uri &&
-                prefs["draft_kind"] == "photo" && prefs.keys.any { it.startsWith("draft_fx_") })
-                item.copy(effects = PhotoEffects.read("draft_") { prefs[it] }) else item
+            if (item.kind == "photo" && prefs["draft_uri"] == item.uri && prefs["draft_kind"] == "photo") {
+                item.copy(effects = if (prefs.keys.any { it.startsWith("draft_fx_") })
+                    PhotoEffects.read("draft_") { prefs[it] } else item.effects,
+                    regionSnapshot = if (prefs.containsKey("draft_region_snapshot"))
+                        readRegionToken(prefs["draft_region_snapshot"]) else item.regionSnapshot)
+            } else item
         }
     } catch (_: Exception) { emptyList() }
 
@@ -76,7 +87,8 @@ internal class SelectionStore(context: Context) {
                 selection.getFloat("active_end_x", .5f) == n.end &&
                 selection.getFloat("active_anchor_y", .5f) == n.y &&
                 selection.getInt("active_fps", 30) == n.fps &&
-                (n.kind != "photo" || PhotoEffects.read("active_") { prefs[it] } == n.effects)
+                (n.kind != "photo" || (PhotoEffects.read("active_") { prefs[it] } == n.effects &&
+                    readRegionToken(prefs["active_region_snapshot"]) == n.regionSnapshot))
         } catch (_: ClassCastException) { false }
     }
     fun theme(): String = library.getString("theme", "system") ?: "system"
@@ -90,6 +102,7 @@ internal class SelectionStore(context: Context) {
                 .put("start", item.start.toDouble()).put("end", item.end.toDouble())
                 .put("y", item.y.toDouble()).put("fps", item.fps)
             item.effects.values().forEach { (key, value) -> record.put(key, value) }
+            item.regionSnapshot?.let { record.put("region_snapshot", it) }
             array.put(record)
         }
         library.edit().putString("items", array.toString()).apply()
@@ -100,6 +113,8 @@ internal class SelectionStore(context: Context) {
             .putString(prefix + "kind", item.kind).putFloat(prefix + "start_x", item.start)
             .putFloat(prefix + "end_x", item.end).putFloat(prefix + "anchor_y", item.y)
             .putInt(prefix + "fps", item.fps).apply {
+                if (item.regionSnapshot == null) remove(prefix + "region_snapshot")
+                else putString(prefix + "region_snapshot", item.regionSnapshot)
                 item.effects.values(prefix).forEach { (key, value) ->
                     when (value) {
                         is Float -> putFloat(key, value)
@@ -113,6 +128,25 @@ internal class SelectionStore(context: Context) {
         writeList(items)
         editor("draft_", item).apply()
     }
+    /** Only the library/selection token is canonical; no second active pointer. */
+    suspend fun loadRegion(item: LocalItem, width: Int, height: Int): RegionProject =
+        withContext(Dispatchers.IO) {
+            require(item.kind == "photo")
+            val project = item.regionSnapshot?.let {
+                regions.loadSnapshot(item.uri, RegionSnapshotRef.parse(it))
+            } ?: RegionProject(item.uri, width, height)
+            require(regionMatches(project, item.uri, width, height)) { "Regional source mismatch" }
+            project
+        }
+
+    suspend fun prepareRegion(project: RegionProject): String = withContext(Dispatchers.IO) {
+        // Immutable files first; no auxiliary draft or active pointer can race the UI.
+        regions.prepareActive(project).token
+    }
+
+    private fun validRegionForApply(item: LocalItem): Boolean =
+        validateRegionForApply(regions, item)
+
     private fun persisted(uri: Uri): Boolean =
         resolver.persistedUriPermissions.any { it.uri == uri && it.isReadPermission }
 
@@ -151,7 +185,8 @@ internal class SelectionStore(context: Context) {
     suspend fun canRead(item: LocalItem): Boolean = withContext(Dispatchers.IO) {
         try {
             val uri = Uri.parse(item.uri)
-            persisted(uri) && resolver.openFileDescriptor(uri, "r")?.use { true } == true
+            persisted(uri) && resolver.openFileDescriptor(uri, "r")?.use { true } == true &&
+                validRegionForApply(item)
         } catch (e: CancellationException) { throw e }
         catch (_: Exception) { false }
     }
@@ -159,9 +194,10 @@ internal class SelectionStore(context: Context) {
     suspend fun saveActive(item: LocalItem): Boolean = withContext(Dispatchers.IO) {
         try {
             val uri = Uri.parse(item.uri)
-            if (!persisted(uri)) return@withContext false
+            if (!persisted(uri) || !validRegionForApply(item)) return@withContext false
             resolver.openFileDescriptor(uri, "r")?.use { }
                 ?: return@withContext false
+            // Same editor transaction commits URI, crop, color, FPS and immutable regional token.
             editor("active_", item).commit()
         } catch (e: CancellationException) { throw e }
         catch (_: Exception) { false }

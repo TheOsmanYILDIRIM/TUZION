@@ -117,4 +117,12 @@
     <string name="editor_legacy_reset">Eski efektleri sıfırla</string>
     <string name="editor_source_original">Özgün kaynak kadrajı</string>
     <string name="editor_color_preview">Fotoğraf renk önizlemesi</string>
+    <string name="region_load_error">Kayıtlı bölgesel proje açılamadı. Tekrar deneyin; kayıt korunuyor.</string>
+    <string name="region_save_error">Bölgesel değişiklikler kaydedilemedi (depolama veya kaynak hatası). Düzenleyicide korunuyor; tekrar deneyin.</string>
+    <string name="region_retry">Tekrar dene</string>
+    <string name="region_unsaved">Bölgesel değişiklikler kaydediliyor…</string>
+    <string name="region_apply_overflow">Yalnız bir etkin hareket ve bir yayıcı görüntülenebilir. Uygulamadan önce fazla katmanları kapatın.</string>
+    <string name="region_paint_mode">Maske boya</string>
+    <string name="region_playback_mode">Efekti oynat</string>
+    <string name="region_playback_pending">Bu derlemede bölgesel oynatma bağlı değil; yalnız genel efektler.</string>
 </resources>

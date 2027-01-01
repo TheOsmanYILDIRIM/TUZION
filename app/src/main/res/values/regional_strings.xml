@@ -36,4 +36,5 @@
     <string name="regional_speed">Speed (UV/s)</string>
     <string name="regional_lifetime">Lifetime (s)</string>
     <string name="regional_eyedropper">Sample source color</string>
+    <string name="regional_not_rendered">Not rendered</string>
 </resources>
