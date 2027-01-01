@@ -48,19 +48,13 @@ fun coverCrop(imageWidth: Int, imageHeight: Int, viewWidth: Int, viewHeight: Int
 
 /** Declarative descriptors for the fixed, host-owned kernels. No custom shader input. */
 data class ScalarParameter(val id: String, val min: Float, val max: Float, val default: Float, val unit: String)
-enum class EffectStage { SOURCE_WARP, PHOTO_COLOR, SCREEN_VIGNETTE, FOREGROUND_PARTICLES }
+enum class EffectStage { PHOTO_COLOR, SCREEN_VIGNETTE }
 enum class BuiltinEffect(val id: String, val stage: EffectStage) {
-    MASKED_WIND("masked_wind.v1", EffectStage.SOURCE_WARP),
     COLOR("color.v1", EffectStage.PHOTO_COLOR),
-    VIGNETTE("vignette.v1", EffectStage.SCREEN_VIGNETTE),
-    DUST("dust.v1", EffectStage.FOREGROUND_PARTICLES);
+    VIGNETTE("vignette.v1", EffectStage.SCREEN_VIGNETTE);
 
     val parameters: List<ScalarParameter>
         get() = when (this) {
-            MASKED_WIND -> listOf(
-                ScalarParameter("amplitude", 0f, 0.02f, 0f, "source_uv"),
-                ScalarParameter("period", 1f, 16f, 4f, "seconds"),
-            )
             COLOR -> listOf(
                 ScalarParameter("exposure", -2f, 2f, 0f, "EV"),
                 ScalarParameter("saturation", 0f, 2f, 1f, "ratio"),
@@ -70,12 +64,6 @@ enum class BuiltinEffect(val id: String, val stage: EffectStage) {
                 ScalarParameter("highlights", -1f, 1f, 0f, "ratio"),
             )
             VIGNETTE -> listOf(ScalarParameter("strength", 0f, 1f, 0f, "ratio"))
-            DUST -> listOf(
-                ScalarParameter("count", 0f, 256f, 0f, "integer"),
-                ScalarParameter("opacity", 0f, 1f, 0.25f, "ratio"),
-                ScalarParameter("radius", 1f, 12f, 3f, "px_at_1080_short_edge"),
-                // Seed is an independent signed 32-bit integer bit pattern, not a float parameter.
-            )
         }
     companion object {
         fun fromId(id: String): BuiltinEffect? = entries.firstOrNull { it.id == id }
@@ -87,12 +75,6 @@ data class PhotoScene(
     val exposure: Float = 0f,
     val saturation: Float = 1f,
     val vignette: Float = 0f,
-    val windAmplitude: Float = 0f,
-    val windPeriodSeconds: Float = 4f,
-    val dustCount: Int = 0,
-    val dustOpacity: Float = 0.25f,
-    val dustRadius: Float = 3f,
-    val dustSeed: Int = 0,
     val contrast: Float = 1f,
     val temperature: Float = 0f,
     val shadows: Float = 0f,
@@ -102,11 +84,6 @@ data class PhotoScene(
         bounded(exposure, -2f, 2f, "exposure")
         bounded(saturation, 0f, 2f, "saturation")
         bounded(vignette, 0f, 1f, "vignette")
-        bounded(windAmplitude, 0f, 0.02f, "windAmplitude")
-        bounded(windPeriodSeconds, 1f, 16f, "windPeriodSeconds")
-        require(dustCount in 0..256) { "Invalid dustCount" }
-        bounded(dustOpacity, 0f, 1f, "dustOpacity")
-        bounded(dustRadius, 1f, 12f, "dustRadius")
         bounded(contrast, 0f, 2f, "contrast")
         bounded(temperature, -1f, 1f, "temperature")
         bounded(shadows, -1f, 1f, "shadows")
@@ -114,9 +91,7 @@ data class PhotoScene(
     }
     val colorActive: Boolean get() = exposure != 0f || saturation != 1f || contrast != 1f ||
         temperature != 0f || shadows != 0f || highlights != 0f
-    val dustActive: Boolean get() = dustCount > 0 && dustOpacity > 0f
-    val effectsIdentity: Boolean get() = !colorActive && vignette == 0f && windAmplitude == 0f && !dustActive
-    val windPeriodNanos: Long get() = (windPeriodSeconds.toDouble() * 1_000_000_000L).toLong()
+    val effectsIdentity: Boolean get() = !colorActive && vignette == 0f
 }
 
 /** Phase computed in integer nanoseconds before conversion; no growing float clock. */
@@ -126,7 +101,7 @@ fun loopPhase(monotonicNanos: Long, periodNanos: Long): Float {
         .coerceAtMost(Float.fromBits(0x3f7fffff))
 }
 
-/** Exact 32-bit wraparound hash mirrored in dust.vert (not a crypto RNG). */
+/** Deterministic 32-bit wraparound hash for regional emitter origins and variation (not a crypto RNG). */
 fun dustHash(seed: Int, instance: Int, channel: Int): Int {
     require(instance in 0..255 && channel in 0..3)
     var x = seed xor (instance * 0x9e3779b9.toInt()) xor (channel * 0x85ebca6b.toInt())

@@ -3,7 +3,6 @@ package io.github.theosmanyildirim.tuzion.wallpaper
 import android.content.res.AssetManager
 import android.graphics.Bitmap
 import android.graphics.Canvas
-import android.graphics.Color
 import android.graphics.ColorSpace
 import android.graphics.Rect
 import android.os.Handler
@@ -61,7 +60,6 @@ internal class EffectSession(
     // Owner-thread only.
     private var renderer: PhotoRenderer? = null
     private var uploaded: Bitmap? = null
-    private var uploadedWind = false
     private var revision = 0L
     private var lastScene: PhotoScene? = null
     private var lastRegional: List<RegionalLayerScene>? = null
@@ -79,19 +77,11 @@ internal class EffectSession(
                     it.attach(surface, generation, width, height)
                 }
                 if (!stopping) {
-                    val wind = frame.scene.windAmplitude > 0f
-                    val photoUploaded = uploaded !== frame.photo || uploadedWind != wind
+                    val photoUploaded = uploaded !== frame.photo
                     if (photoUploaded) {
-                        val mask = if (wind) Bitmap.createBitmap(frame.photo.width, frame.photo.height,
-                            Bitmap.Config.ARGB_8888, false, ColorSpace.get(ColorSpace.Named.SRGB)).apply {
-                            eraseColor(Color.WHITE)
-                        } else null
-                        try {
-                            if (!gl.upload(generation, ++revision, frame.photo, mask))
-                                throw RendererFailure("Photo upload rejected")
-                        } finally { mask?.recycle() }
+                        if (!gl.upload(generation, ++revision, frame.photo))
+                            throw RendererFailure("Photo upload rejected")
                         uploaded = frame.photo
-                        uploadedWind = wind
                     }
                     if (!stopping && lastScene != frame.scene) {
                         if (!gl.submit(generation, frame.scene)) throw RendererFailure("Scene rejected")

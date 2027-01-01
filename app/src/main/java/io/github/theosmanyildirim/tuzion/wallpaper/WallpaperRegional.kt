@@ -44,7 +44,7 @@ internal fun loadRegion(store: RegionStore, key: RegionLoadKey): LoadedRegion {
     return LoadedRegion(project.sourceWidth, project.sourceHeight, input)
 }
 
-/** Separate photo and mask revisions. A source/legacy mask upload invalidates all regional masks,
+/** Separate photo and mask revisions. A source photo upload invalidates all regional masks,
  * even if the source-specific mask key itself has not changed.
  */
 internal class RegionalUploadState {

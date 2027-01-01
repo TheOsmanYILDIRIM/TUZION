@@ -43,7 +43,7 @@ import kotlin.math.roundToInt
 
 private enum class EditorTool(val label: Int) {
     FRAME(R.string.framing), COLOR(R.string.fx_group_color), MOTION(R.string.editor_motion),
-    PARTICLES(R.string.editor_particles), SETTINGS(R.string.advanced_settings), LEGACY(R.string.editor_legacy)
+    PARTICLES(R.string.editor_particles), SETTINGS(R.string.advanced_settings)
 }
 
 @Composable
@@ -52,7 +52,8 @@ internal fun FullPhotoEditor(item: LocalItem, photo: Bitmap?, loading: Boolean,
     active: Boolean, busy: Boolean, paintBusy: Boolean, onClose: () -> Unit,
     onEdit: (LocalItem) -> Unit, onCommit: () -> Unit,
     onRegionChange: (RegionProject) -> Unit, onPaintBusy: (Boolean) -> Unit, onRetryRegion: () -> Unit) {
-    var tool by rememberSaveable(item.uri) { mutableStateOf(EditorTool.FRAME) }
+    var toolName by rememberSaveable(item.uri) { mutableStateOf(EditorTool.FRAME.name) }
+    val tool = EditorTool.entries.firstOrNull { it.name == toolName } ?: EditorTool.FRAME
     var panelOpen by rememberSaveable(item.uri) { mutableStateOf(false) }
     var cropMode by rememberSaveable(item.uri) { mutableStateOf(false) }
     var landscape by rememberSaveable(item.uri) { mutableStateOf(false) }
@@ -80,8 +81,7 @@ internal fun FullPhotoEditor(item: LocalItem, photo: Bitmap?, loading: Boolean,
     val overlayLayer = transient?.layers?.firstOrNull { it.id == selected?.id } ?: selected
     val locked = busy || paintBusy || state.busy
     val fit = !cropMode
-    val tools = if (item.kind == "photo") EditorTool.entries.filter { it != EditorTool.LEGACY ||
-        item.effects.legacyPresent || tool == EditorTool.LEGACY } else listOf(EditorTool.FRAME, EditorTool.SETTINGS)
+    val tools = if (item.kind == "photo") EditorTool.entries else listOf(EditorTool.FRAME, EditorTool.SETTINGS)
     val header: @Composable () -> Unit = {
         Row(Modifier.fillMaxWidth().padding(horizontal = 4.dp), verticalAlignment = Alignment.CenterVertically) {
             TextButton(onClick = onClose, enabled = !locked) { Text(stringResource(R.string.editor_back)) }
@@ -169,7 +169,6 @@ internal fun FullPhotoEditor(item: LocalItem, photo: Bitmap?, loading: Boolean,
                         }
                     }
                     EditorTool.COLOR -> PhotoEffectsEditor(item.effects, enabled, { onEdit(item.copy(effects = it)) }, onCommit)
-                    EditorTool.LEGACY -> LegacyEffectsPanel(item.effects, enabled, { onEdit(item.copy(effects = it)) }, onCommit)
                     EditorTool.SETTINGS -> {
                         Text(stringResource(R.string.fps_title), style = MaterialTheme.typography.labelLarge)
                         Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -200,7 +199,7 @@ internal fun FullPhotoEditor(item: LocalItem, photo: Bitmap?, loading: Boolean,
                             onCommit()
                             panelOpen = !panelOpen || tool != candidate
                             if (tool != candidate) state.eyedrop = false
-                            tool = candidate
+                            toolName = candidate.name
                         }, label = { Text(stringResource(candidate.label)) })
                 }
             }
