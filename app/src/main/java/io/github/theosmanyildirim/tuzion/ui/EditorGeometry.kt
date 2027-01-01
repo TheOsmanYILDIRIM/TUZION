@@ -107,3 +107,17 @@ internal fun moveCanvasFocus(focus: CanvasFocus, projection: CanvasProjection,
     return CanvasFocus(z, axis(u, newX, projection.viewportWidth, projection.baseWidth * z, c.x, c.width),
         axis(v, newY, projection.viewportHeight, projection.baseHeight * z, c.y, c.height))
 }
+
+/** Hit the same clamped dots that the canvas actually draws, even when zoomed in. */
+internal fun nearestVisibleHandle(x: Float, y: Float, left: EditorRect, right: EditorRect,
+    w: Float, h: Float, inset: Float, radius: Float): FrameHandle? {
+    fun clampX(v: Float) = v.coerceIn(inset,maxOf(inset,w-inset))
+    fun clampY(v: Float) = v.coerceIn(inset,maxOf(inset,h-inset))
+    val a = abs(x-clampX(left.x))+abs(y-clampY(left.y))
+    val b = abs(x-clampX(right.x+right.w))+abs(y-clampY(right.y+right.h))
+    return when {
+        a <= radius && a <= b -> FrameHandle.START
+        b <= radius -> FrameHandle.END
+        else -> null
+    }
+}

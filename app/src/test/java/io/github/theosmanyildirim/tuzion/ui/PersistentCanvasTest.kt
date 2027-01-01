@@ -7,15 +7,15 @@ import org.junit.Test
 
 class PersistentCanvasTest {
     @Test fun focalPointSurvivesToolPanelAndOrientationConstraints() {
-        val focus = CanvasFocus(3f,.4f,.6f)
+        val focus = CanvasFocus(3f,.47f,.6f)
         val a = canvasProjection(800,1200,720,1280,800f/1200,PhotoCrop(),focus)
         val b = canvasProjection(800,1200,720,800,800f/1200,PhotoCrop(),focus)
         val c = canvasProjection(800,1200,1280,720,800f/1200,PhotoCrop(),focus)
-        assertEquals(.4f,a.sourceAt(360f,640f)!!.x,.001f)
+        assertEquals(.47f,a.sourceAt(360f,640f)!!.x,.001f)
         assertEquals(.6f,a.sourceAt(360f,640f)!!.y,.001f)
-        assertEquals(.4f,b.sourceAt(360f,400f)!!.x,.001f)
+        assertEquals(.47f,b.sourceAt(360f,400f)!!.x,.001f)
         assertEquals(.6f,b.sourceAt(360f,400f)!!.y,.001f)
-        assertEquals(.4f,c.sourceAt(640f,360f)!!.x,.02f)
+        assertEquals(.47f,c.sourceAt(640f,360f)!!.x,.02f)
         assertEquals(.6f,c.sourceAt(640f,360f)!!.y,.001f)
         assertEquals(a,canvasProjection(800,1200,720,1280,800f/1200,PhotoCrop(),focus))
     }
@@ -40,6 +40,12 @@ class PersistentCanvasTest {
         val p = v.point(center)
         assertEquals(360f,p.x,.001f)
         assertEquals(640f,p.y,.001f)
+    }
+    @Test fun zoomedHandleHitMatchesClampedDisplayedDot() {
+        val left = EditorRect(-400f,-100f,500f,700f)
+        val right = EditorRect(400f,0f,500f,700f)
+        assertEquals(FrameHandle.START,nearestVisibleHandle(9f,9f,left,right,720f,640f,9f,34f))
+        assertEquals(FrameHandle.END,nearestVisibleHandle(711f,631f,left,right,720f,640f,9f,34f))
     }
     @Test fun provisionalRastersNeverAccumulateOpacityOrMutateOriginal() {
         val initial = RegionMask.empty(40,40)

@@ -74,6 +74,8 @@ internal class RegionalEditorState {
         private set
     var transientProject by mutableStateOf<RegionProject?>(null)
         private set
+    var previewPointCount by mutableIntStateOf(0)
+        private set
     val history = RegionHistory()
     var historyTick by mutableIntStateOf(0)
         private set
@@ -109,8 +111,11 @@ internal class RegionalEditorState {
         historyTick++
         change(project.replace(current.copy(mask = mask)))
     }
-    fun addPoint(point: UV?) {
+    fun addPoint(point: UV?, sourceWidth: Int, sourceHeight: Int) {
         if (phase != Phase.DRAWING || path.lastOrNull() == point && path.isNotEmpty()) return
+        val prior = path.lastOrNull()
+        if (point != null && prior != null &&
+            hypot((point.x-prior.x)*sourceWidth,(point.y-prior.y)*sourceHeight) < .75f) return
         if (path.size >= MAX_STROKE_POINTS) {
             error = true
             cancel()
@@ -120,6 +125,7 @@ internal class RegionalEditorState {
     fun cancel() {
         phase = Phase.CANCELLED
         transientProject = null
+        previewPointCount = 0
         path.clear()
     }
     fun begin(photo: Bitmap, layer: RegionLayer, first: UV?, scope: CoroutineScope,
@@ -181,6 +187,7 @@ internal class RegionalEditorState {
                     if (lastMask.revision != layer.mask.revision && transientProject?.layers
                             ?.firstOrNull { it.id == layer.id }?.mask?.revision != lastMask.revision) {
                         transientProject = current.replace(target.copy(mask = lastMask))
+                        previewPointCount = lastPath.size
                     }
                 }
             } catch (e: CancellationException) { throw e }
@@ -236,16 +243,17 @@ internal fun RegionalPaintOverlay(projection: CanvasProjection, layer: RegionLay
             val radius = state.strokeBrush.radius * min(v.image.w, v.image.h)
             val tint = if (state.strokeBrush.erase) Color(0xffffb85c) else Color(0xff00dfff)
             var previous: Offset? = null
-            state.path.forEach { uv ->
+            val processed = if (maskImage != null && state.transientProject != null)
+                (state.previewPointCount - 1).coerceAtLeast(0) else 0
+            state.path.forEachIndexed { index, uv ->
                 if (uv == null) previous = null
                 else {
                     val p = v.point(uv)
                     val pos = Offset(p.x, p.y)
-                    if (!state.eyedrop) {
-                        val alpha = if (state.showMask) .34f else .20f
+                    if (!state.eyedrop && state.showMask && index >= processed) {
                         val before = previous
-                        if (before == null) drawCircle(tint.copy(alpha = alpha), radius, pos)
-                        else drawLine(tint.copy(alpha = alpha), before, pos, radius * 2f, cap = StrokeCap.Round)
+                        if (before == null || index == processed) drawCircle(tint.copy(alpha = .34f), radius, pos)
+                        else drawLine(tint.copy(alpha = .34f), before, pos, radius * 2f, cap = StrokeCap.Round)
                     }
                     previous = pos
                 }

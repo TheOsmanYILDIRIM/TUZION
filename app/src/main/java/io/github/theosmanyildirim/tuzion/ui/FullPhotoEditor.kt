@@ -142,7 +142,7 @@ internal fun FullPhotoEditor(item: LocalItem, photo: Bitmap?, loading: Boolean,
                     modifier = Modifier.weight(1f))
                 TextButton(onClick = onRetryRegion, enabled = !locked) { Text(stringResource(R.string.region_retry)) }
             }
-            if (input.overflowIds.isNotEmpty()) Text(stringResource(R.string.region_apply_overflow),
+            if (regional.overflowIds.isNotEmpty()) Text(stringResource(R.string.region_apply_overflow),
                 color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.labelSmall,
                 modifier = Modifier.padding(horizontal = 8.dp))
             if (state.error) Text(stringResource(R.string.regional_edit_error),
@@ -200,6 +200,7 @@ internal fun FullPhotoEditor(item: LocalItem, photo: Bitmap?, loading: Boolean,
                     onClick = {
                         onCommit()
                         panelOpen = !panelOpen || tool != candidate
+                        if (tool != candidate) state.eyedrop = false
                         tool = candidate
                     }, label = { Text(stringResource(candidate.label)) })
             }
@@ -324,7 +325,9 @@ private fun PersistentPhotoCanvas(photo: Bitmap, item: LocalItem, scene: PhotoSc
                     val startView = projection()
                     val left = frameOutline(photo.width,photo.height,aspect,startView.image,initial.start,initial.y)
                     val right = frameOutline(photo.width,photo.height,aspect,startView.image,initial.end,initial.y)
-                    var handle = if (showHandles) nearestHandle(down.position.x,down.position.y,left,right,34.dp.toPx()) else null
+                    val inset = 9.dp.toPx()
+                    var handle = if (showHandles) nearestVisibleHandle(down.position.x,down.position.y,left,right,
+                        vw.toFloat(),vh.toFloat(),inset,34.dp.toPx()) else null
                     val target = latestLayer
                     val painting = paintMode && target != null && !state.busy &&
                         state.begin(photo,target,startView.sourceAt(down.position.x,down.position.y),scope,
@@ -353,7 +356,7 @@ private fun PersistentPhotoCanvas(photo: Bitmap, item: LocalItem, scene: PhotoSc
                                 }
                             } else if (!multiple && !cancelled && active.size == 1) {
                                 val pos = active[0].position
-                                if (painting) state.addPoint(projection().sourceAt(pos.x,pos.y))
+                                if (painting) state.addPoint(projection().sourceAt(pos.x,pos.y),photo.width,photo.height)
                                 else if (handle != null) {
                                     dx += pos.x-prior.x
                                     val next = dragAnchor(requireNotNull(handle),initial.start,initial.end,dx,startView.image.w-left.w)
@@ -364,6 +367,11 @@ private fun PersistentPhotoCanvas(photo: Bitmap, item: LocalItem, scene: PhotoSc
                                     focusChange(localFocus)
                                 }
                                 prior = pos
+                            }
+                            if (painting && !multiple && !cancelled && active.isEmpty()) {
+                                event.changes.firstOrNull { it.id == down.id }?.position?.let { pos ->
+                                    state.addPoint(projection().sourceAt(pos.x,pos.y),photo.width,photo.height)
+                                }
                             }
                             event.changes.forEach { it.consume() }
                         } while (event.changes.any { it.pressed })
