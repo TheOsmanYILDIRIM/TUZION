@@ -9,7 +9,7 @@
     <string name="regional_layers">Bölgeler</string>
     <string name="regional_brush">Fırça</string>
     <string name="regional_parameters">Ayarlar</string>
-    <string name="regional_mask_overlay">Maske katmanı</string>
+    <string name="regional_mask_overlay">Etkin maske</string>
     <string name="regional_fit">Sığdır</string>
     <string name="regional_undo">Geri al</string>
     <string name="regional_redo">Yinele</string>

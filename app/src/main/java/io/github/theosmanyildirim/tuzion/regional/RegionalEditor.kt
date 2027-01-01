@@ -41,6 +41,8 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlin.math.*
 
+// At most one CPU overlay raster at a time, even when a slider cancels/restarts produceState.
+private val overlayDispatcher = Dispatchers.Default.limitedParallelism(1)
 private data class OverlayKey(val revision: String, val softness: Float, val spread: Float)
 private data class MaskOverlay(val image: ImageBitmap, val center: UV, val key: OverlayKey)
 private fun overlay(mask: RegionMask, key: OverlayKey): MaskOverlay {
@@ -215,7 +217,7 @@ internal fun RegionalPaintOverlay(projection: CanvasProjection, layer: RegionLay
     val prepared by produceState<MaskOverlay?>(null, layer?.id, key, state.showMask) {
         value = null
         if (state.showMask && mask != null && key != null)
-            value = withContext(Dispatchers.Default) { overlay(mask,key) }
+            value = withContext(overlayDispatcher) { overlay(mask,key) }
     }
     val maskImage = prepared?.takeIf { state.showMask && it.key == key }
     Canvas(modifier) {
@@ -396,7 +398,8 @@ private fun RegionSlider(label: Int,value: Float,range: ClosedFloatingPointRange
         Text(if (percent) java.text.NumberFormat.getPercentInstance(LocalConfiguration.current.locales[0]).format(value.toDouble())
             else java.lang.String.format(LocalConfiguration.current.locales[0],"%.3f",value),style=MaterialTheme.typography.labelSmall)
     }
-    Slider(value,onChange,valueRange=range,enabled=enabled,
-        steps=if (percent) ((range.endInclusive-range.start)*100).roundToInt().minus(1).coerceAtLeast(0) else 0,
+    // Quantize percentage edits without adding a crowded rail of tick marks.
+    Slider(value,{ next -> onChange(if (percent) ((next*100).roundToInt()/100f)
+        .coerceIn(range.start,range.endInclusive) else next) },valueRange=range,enabled=enabled,
         modifier=Modifier.semantics { contentDescription = name })
 }

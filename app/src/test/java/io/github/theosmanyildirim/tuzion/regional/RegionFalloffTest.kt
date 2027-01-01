@@ -7,6 +7,11 @@ import org.junit.rules.TemporaryFolder
 import java.io.File
 import java.io.DataInputStream
 import java.io.ByteArrayInputStream
+import java.io.ByteArrayOutputStream
+import java.io.DataOutputStream
+import java.nio.ByteBuffer
+import java.security.MessageDigest
+import java.util.UUID
 import kotlin.random.Random
 
 class RegionFalloffTest {
@@ -69,10 +74,35 @@ class RegionFalloffTest {
         val store=RegionStore(root)
         val raw=fixture()
         val old=RegionProject("legacy",100,80,listOf(RegionLayer(name="Old",type=RegionType.MOTION,mask=raw)))
-        val ref=store.prepareActive(old);store.publishActive(old.sourceId,ref)
-        val dir=File(File(root,"tuzion_regions_v1"),ref.sourceKey)
-        val file=File(dir,"snapshot-"+ref.snapshotId+".bin")
-        val bytes=file.readBytes()
+        // Build a v1 fixture independently of the updated manifest writer, matching the old
+        // binary field order exactly. Open this pre-existing token before any new save.
+        fun digest(data:ByteArray)=MessageDigest.getInstance("SHA-256").digest(data)
+        fun hex(data:ByteArray)=data.joinToString(""){"%02x".format(it.toInt() and 255)}
+        val key=hex(digest(old.sourceId.toByteArray(Charsets.UTF_8)))
+        val png=MaskPng.encode(raw)
+        val l=old.layers.single(); val params=l.params
+        val bytes=ByteArrayOutputStream().also { output ->
+            DataOutputStream(output).use { out ->
+                out.writeInt(0x54555a52);out.writeInt(1);out.writeUTF(key)
+                out.writeInt(100);out.writeInt(80);out.writeInt(1)
+                out.writeUTF(l.id);out.writeUTF(l.name);out.writeInt(0);out.writeBoolean(true)
+                out.writeUTF(raw.revision);out.writeUTF(hex(digest(png)))
+                out.writeFloat(params.directionX);out.writeFloat(params.directionY)
+                out.writeFloat(params.amplitude);out.writeFloat(params.periodSeconds)
+                out.writeInt(params.count);out.writeFloat(params.opacity);out.writeFloat(params.radius)
+                out.writeFloat(params.speed);out.writeFloat(params.lifetimeSeconds)
+                out.writeInt(params.colorArgb);out.writeInt(params.seed)
+            }
+        }.toByteArray()
+        val hash=ByteBuffer.wrap(digest(bytes))
+        val ref=RegionSnapshotRef(key,UUID(hash.long,hash.long).toString())
+        val dir=File(File(root,"tuzion_regions_v1"),ref.sourceKey).apply{check(mkdirs())}
+        val file=File(dir,"snapshot-"+ref.snapshotId+".bin").apply{writeBytes(bytes)}
+        File(dir,"mask-"+raw.revision+".png").writeBytes(png)
+        File(dir,"active.ref").writeText(ref.token)
+        assertEquals(old.layers,store.loadActive(old.sourceId)!!.layers)
+        assertEquals(ref,store.prepareActive(old))
+        assertArrayEquals(bytes,file.readBytes())
         fun version(data:ByteArray)=DataInputStream(ByteArrayInputStream(data)).use{it.readInt();it.readInt()}
         assertEquals(1,version(bytes))
         val reopened=RegionStore(root).loadSnapshot(old.sourceId,ref)
