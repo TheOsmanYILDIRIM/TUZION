@@ -313,3 +313,120 @@ assert differences("live-combined-a","live-after-background-a",far)==0,"Static e
 after=prefs("live-after-background-prefs")
 assert after.get("draft_region_snapshot")==token and active_values(after)==prior
 print("Actual live editor zoom 2x/4x motion, emitter, pause/resume and background recovery PASS")
+
+
+# Critical Wave 6A integration: exercise every new production style with
+# the SAME painted mask. Keep the original preview regression above unchanged.
+# Read preferences for snapshot tokens only, never modify the app state.
+if "--catalog" in __import__("sys").argv:
+    def select_style(tool_name, previous, style, name):
+        before=prefs(name+"-before").get("draft_region_snapshot")
+        tool(tool_name,name+"-panel")
+        tap(["Effect: "+previous],name+"-picker",PACKAGE)
+        tap([style],name+"-select",PACKAGE)
+        token=wait_pref_change(before,name+"-persist")
+        wait_node(["Effect: "+style],name+"-selected",PACKAGE)
+        shot(name+"-controls")
+        hide_tools(name+"-hide")
+        return token
+
+    # Existing wind and dust already passed actual fit, zoom, pause and
+    # background checks. The motion mask is retained through all style changes.
+    previous="Wind"
+    for kind in ("Breathing","Sway","Water ripple","Breathing"):
+        name="catalog-"+kind.lower().replace(" ","-")+("-final" if kind=="Breathing" and previous=="Water ripple" else "")
+        token=select_style("Motion",previous,kind,name)
+        b=frames(name)
+        roi=uv_box(b,.20,.22,.72,.46)
+        far=uv_box(b,.08,.05,.92,.14)
+        m=differences(name+"-a",name+"-b",roi)
+        f=differences(name+"-a",name+"-b",far)
+        print("Catalog motion",kind,m,f,flush=True)
+        assert m>100 and f==0,(kind,m,f)
+        previous=kind
+
+    # Source-centered 2x view of the breathing mask, without resetting playback.
+    fit_box=b
+    workspace=viewport()
+    tap(["Change zoom"],"catalog-breath-zoom",PACKAGE)
+    gpu("catalog-breath-zoom-gpu")
+    shot("catalog-breath-zoom-a")
+    time.sleep(.91)
+    shot("catalog-breath-zoom-b")
+    close_roi=centered_zoom_roi(fit_box,workspace,2,.28,.39,.70,.45)
+    assert differences("catalog-breath-zoom-a","catalog-breath-zoom-b",close_roi)>100
+    tap(["Pause"],"catalog-breath-pause",PACKAGE)
+    gpu("catalog-breath-paused")
+    time.sleep(.5)
+    shot("catalog-breath-paused-a")
+    time.sleep(.8)
+    shot("catalog-breath-paused-b")
+    assert differences("catalog-breath-paused-a","catalog-breath-paused-b",close_roi)==0
+    tap(["Play"],"catalog-breath-resume",PACKAGE)
+    tap(["Fit"],"catalog-fit-reset",PACKAGE)
+    gpu("catalog-fit-gpu")
+
+    previous="Dust"
+    for kind in ("Pollen","Fireflies","Rain","Snow"):
+        name="catalog-"+kind.lower()
+        token=select_style("Particles",previous,kind,name)
+        b=frames(name)
+        # Below the textured motion band, so moving pixels must be particles.
+        dust=uv_box(b,.06,.49,.96,.98)
+        far=uv_box(b,.08,.05,.92,.14)
+        e=differences(name+"-a",name+"-b",dust)
+        f=differences(name+"-a",name+"-b",far)
+        print("Catalog particle",kind,e,f,flush=True)
+        assert e>20 and f==0,(kind,e,f)
+        previous=kind
+    # Actual chooser cancel and confirm, and persisted snapshot restored from library.
+    before=prefs("catalog-before-apply")
+    assert before.get("draft_region_snapshot")==token and active_values(before)==prior
+    tap(["Set wallpaper"],"catalog-cancel-open",PACKAGE)
+    time.sleep(4)
+    shot("catalog-system-cancel")
+    adb("shell","input","keyevent","4")
+    wait_node(["Set wallpaper"],"catalog-after-cancel",PACKAGE)
+    assert active_values(prefs("catalog-cancel-values"))==prior
+    tap(["Set wallpaper"],"catalog-apply-open",PACKAGE)
+    time.sleep(4)
+    shot("catalog-system-apply")
+    doc=dump("catalog-system-apply")
+    system_package=next((n.get("package") for n in doc.iter("node")
+        if n.get("text","").casefold()=="set wallpaper" and n.get("package")!=PACKAGE),None)
+    assert system_package,"System confirmation required"
+    tap(["Set wallpaper"],"catalog-system-confirm",system_package)
+    try:
+        tap(["Home screen","Home screen and lock screen","Home and lock screens"],"catalog-destination",seconds=12)
+    except AssertionError:
+        pass
+    time.sleep(3)
+    adb("shell","am","start","-W","-n",PACKAGE+"/.MainActivity")
+    wait_node(["Set wallpaper"],"catalog-installed",PACKAGE)
+    after=prefs("catalog-active")
+    assert after.get("active_region_snapshot")==token and after["active_uri"]==after["draft_uri"],after
+    adb("shell","input","keyevent","KEYCODE_HOME")
+    time.sleep(3)
+    shot("catalog-home-a")
+    time.sleep(.87)
+    shot("catalog-home-b")
+    m=differences("catalog-home-a","catalog-home-b",(150,368,570,720))
+    e=differences("catalog-home-a","catalog-home-b",(100,840,650,1440))
+    print("Installed catalog breath/snow pixels",m,e,flush=True)
+    assert m>100 and e>20,(m,e)
+    adb("shell","am","start","-W","-n",PACKAGE+"/.MainActivity")
+    wait_node(["Set wallpaper"],"catalog-reopen",PACKAGE)
+    tap(["Back"],"catalog-back-library",PACKAGE)
+    tap(["regional-portrait.png"],"catalog-reopen-item",PACKAGE)
+    wait_node(["Set wallpaper"],"catalog-restored",PACKAGE)
+    assert prefs("catalog-restored-values")["draft_region_snapshot"]==token
+    tool("Motion","catalog-restored-motion")
+    wait_node(["Effect: Breathing"],"catalog-restored-breath",PACKAGE)
+    hide_tools("catalog-restored-motion-hide")
+    tool("Particles","catalog-restored-particles")
+    wait_node(["Effect: Snow"],"catalog-restored-snow",PACKAGE)
+    hide_tools("catalog-restored-particles-hide")
+    b=frames("catalog-restored-combined")
+    assert differences("catalog-restored-combined-a","catalog-restored-combined-b",uv_box(b,.20,.22,.72,.46))>100
+    assert differences("catalog-restored-combined-a","catalog-restored-combined-b",uv_box(b,.06,.49,.96,.98))>20
+    print("Wave 6A catalog UI, real animation, zoom, apply/cancel and restore PASS",flush=True)

@@ -162,7 +162,7 @@ class PhotoRenderer(private val assets: AssetManager) : AutoCloseable {
             photoProgram = program("photo", listOf("uPhoto", "uCrop", "uPlacement", "uVisibleQuad", "uExposure", "uSaturation", "uVignette", "uGrade", "uRegionalMask", "uRegionalWind",
                 "uLayerWind[0]", "uLayerCount", "uRegionalKind", "uRegionalShape",
                 "uLayerKind[0]", "uLayerShape[0]", "uSourceScale") + layerSamplerNames)
-            regionalProgram = program("regional_dust", listOf("uPhase", "uCrop", "uPlacement", "uViewport", "uMotion", "uRadius", "uColor"))
+            regionalProgram = program("regional_dust", listOf("uPhase", "uCrop", "uPlacement", "uViewport", "uMotion", "uRadius", "uColor", "uParticleKind", "uParticleTuning"))
             GL.glDisable(GL.GL_DEPTH_TEST)
             GL.glDisable(GL.GL_CULL_FACE)
             GL.glDisable(GL.GL_SCISSOR_TEST)
@@ -556,6 +556,8 @@ class PhotoRenderer(private val assets: AssetManager) : AutoCloseable {
         GL.glUniform2f(d["uViewport"], cropWidth.toFloat(), cropHeight.toFloat())
         GL.glUniform4f(d["uMotion"], emitter.directionX, emitter.directionY, emitter.speed, emitter.lifetimeSeconds)
         GL.glUniform1f(d["uRadius"], emitter.radius)
+        GL.glUniform1i(d["uParticleKind"], emitter.kind.code)
+        GL.glUniform4f(d["uParticleTuning"], emitter.spread, emitter.turbulence, emitter.gravity, emitter.stretch)
         val argb = emitter.colorArgb
         GL.glUniform4f(d["uColor"], ((argb ushr 16) and 255) / 255f,
             ((argb ushr 8) and 255) / 255f, (argb and 255) / 255f,
