@@ -223,7 +223,7 @@ internal fun Studio(resumeRevision: Int, onThemeChanged: (Boolean) -> Unit) {
                 }
             }
         ) { insets ->
-            BoxWithConstraints(Modifier.fillMaxSize().padding(insets)) {
+            Box(Modifier.fillMaxSize().padding(insets)) {
                 when (page) {
                     Page.LIBRARY -> {
                         if (editing && item != null) key(item.uri) {
