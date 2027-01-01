@@ -19,20 +19,20 @@ internal fun previewScene(scene: PhotoScene): PhotoScene {
     return scene.copy(crop = crop.copy(horizontalStart = left, horizontalEnd = right, fixedHorizontalAnchor = left))
 }
 
-internal fun previewFps(fps: Int): Int = if (fps in setOf(15, 30, 60)) fps else 30
+internal fun previewFps(fps: Int): Int = when (fps) { 15, 30, 60 -> fps; else -> 30 }
 internal fun previewFramePeriodMs(fps: Int): Long = (1000L + previewFps(fps) - 1) / previewFps(fps)
 internal fun previewMotion(scene: PhotoScene): Boolean = scene.windAmplitude > 0f || scene.dustActive
 
 /** At most three resize retries after the initial false draw; never catch up with bursts. */
 internal fun previewNextDelay(
-    gate: PreviewGate,
+    gateOpen: Boolean,
     motion: Boolean,
     presented: Boolean,
     missed: Int,
     fps: Int,
     elapsedMs: Long,
 ): Long? {
-    if (!gate.open) return null
+    if (!gateOpen) return null
     if (!presented) return if (missed < 3) 34L else null
     if (!motion) return null
     return (previewFramePeriodMs(fps) - elapsedMs.coerceAtLeast(0)).coerceAtLeast(0)

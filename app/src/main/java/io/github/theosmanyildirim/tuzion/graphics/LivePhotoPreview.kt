@@ -275,7 +275,7 @@ private class PreviewWorker(context: Context, private val callback: (LivePhotoPr
     fun submit(photo: Bitmap, scene: PhotoScene, fps: Int) = synchronized(lock) {
         if (request.disposed) return@synchronized
         val old = request.input
-        if (old?.photo === photo && old.scene == scene && old.fps == fps) return@synchronized
+        if (old != null && old.photo === photo && old.scene == scene && old.fps == fps) return@synchronized
         if (old?.photo !== photo) reportLocked(LivePhotoPreviewStatus.PREPARING)
         changeLocked(request.copy(input = PreviewInput(photo, scene, fps)))
     }
@@ -287,7 +287,7 @@ private class PreviewWorker(context: Context, private val callback: (LivePhotoPr
     fun surface(texture: SurfaceTexture, width: Int, height: Int) = synchronized(lock) {
         if (request.disposed) return@synchronized
         val existing = request.target
-        if (existing?.texture === texture) {
+        if (existing != null && existing.texture === texture) {
             if (existing.width != width || existing.height != height) {
                 changeLocked(request.copy(target = existing.copy(width = width, height = height)))
             }
@@ -299,7 +299,7 @@ private class PreviewWorker(context: Context, private val callback: (LivePhotoPr
 
     fun resize(texture: SurfaceTexture, width: Int, height: Int) = synchronized(lock) {
         val target = request.target
-        if (!request.disposed && target?.texture === texture &&
+        if (!request.disposed && target != null && target.texture === texture &&
             (target.width != width || target.height != height)) {
             changeLocked(request.copy(target = target.copy(width = width, height = height)))
         }
@@ -378,7 +378,7 @@ private class PreviewWorker(context: Context, private val callback: (LivePhotoPr
             } else source
             Canvas(target).apply {
                 drawColor(Color.BLACK)
-                drawBitmap(drawable, 0f, 0f, null)
+                drawBitmap(drawable, null, Rect(0, 0, target.width, target.height), null)
             }
             target.setHasAlpha(false)
             return target
@@ -397,7 +397,7 @@ private class PreviewWorker(context: Context, private val callback: (LivePhotoPr
         synchronized(lock) {
             // A destruction may have arrived while a frame was running. Never release the
             // consumer still referenced by the current EGL producer; next pass detaches it.
-            if (attached == null || retired.none { it === attached?.texture }) drainRetiredLocked()
+            if (retired.isNotEmpty() && (attached == null || retired.none { it === attached?.texture })) drainRetiredLocked()
         }
         if (snapshot.disposed) {
             renderer?.close()
@@ -414,8 +414,8 @@ private class PreviewWorker(context: Context, private val callback: (LivePhotoPr
         }
         val target = snapshot.target ?: return
         val input = snapshot.input ?: return
-        val gate = PreviewGate(true, snapshot.visible, true, true, target.width > 0 && target.height > 0)
-        if (!gate.open || !isCurrent(snapshot)) return
+        val gateOpen = snapshot.visible && target.width > 0 && target.height > 0
+        if (!gateOpen || !isCurrent(snapshot)) return
         if (lastSerial != snapshot.serial) {
             missed = 0
             lastSerial = snapshot.serial
@@ -470,7 +470,7 @@ private class PreviewWorker(context: Context, private val callback: (LivePhotoPr
                 } else if (missed >= 3) {
                     reportLocked(LivePhotoPreviewStatus.UNAVAILABLE)
                 }
-                val delay = previewNextDelay(gate, previewMotion(input.scene), presented, missed,
+                val delay = previewNextDelay(gateOpen, previewMotion(input.scene), presented, missed,
                     input.fps, SystemClock.uptimeMillis() - start)
                 if (!presented) missed++
                 if (delay != null) handler.postDelayed(frame, delay)
