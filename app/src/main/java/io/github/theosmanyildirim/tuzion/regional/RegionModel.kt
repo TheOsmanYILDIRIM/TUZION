@@ -1,5 +1,7 @@
 package io.github.theosmanyildirim.tuzion.regional
 
+import io.github.theosmanyildirim.tuzion.graphics.RegionalMotionKind
+import io.github.theosmanyildirim.tuzion.graphics.RegionalParticleKind
 import java.util.Collections
 import java.util.UUID
 import kotlin.math.*
@@ -22,6 +24,12 @@ data class RegionParams(
     val speed: Float = .04f, val lifetimeSeconds: Float = 2f,
     val colorArgb: Int = 0xffffe7c7.toInt(), val seed: Int = 0,
     val edgeSoftness: Float = 0f, val spread: Float = 0f,
+    val motionKind: RegionalMotionKind = RegionalMotionKind.WIND,
+    val pivotAuto: Boolean = true, val pivotX: Float = .5f, val pivotY: Float = .5f,
+    val motionFrequency: Float = 4f, val breathHorizontal: Float = .65f,
+    val particleKind: RegionalParticleKind = RegionalParticleKind.DUST,
+    val particleSpread: Float = .7f, val particleTurbulence: Float = .08f,
+    val particleGravity: Float = 0f, val particleStretch: Float = 1f,
 ) {
     init {
         finite(directionX, -1f, 1f); finite(directionY, -1f, 1f)
@@ -30,7 +38,15 @@ data class RegionParams(
         require(count in 0..256); finite(opacity, 0f, 1f); finite(radius, 1f, 12f)
         finite(speed, 0f, .2f); finite(lifetimeSeconds, .25f, 16f)
         finite(edgeSoftness, 0f, MAX_REGION_FALLOFF); finite(spread, 0f, MAX_REGION_FALLOFF)
+        finite(pivotX, 0f, 1f); finite(pivotY, 0f, 1f)
+        finite(motionFrequency, 1f, 12f); finite(breathHorizontal, 0f, 1f)
+        finite(particleSpread, 0f, 2f); finite(particleTurbulence, 0f, 1f)
+        finite(particleGravity, -.2f, .2f); finite(particleStretch, 1f, 12f)
     }
+    internal val needsV3: Boolean get() =
+        motionKind != RegionalMotionKind.WIND || !pivotAuto || pivotX != .5f || pivotY != .5f ||
+        motionFrequency != 4f || breathHorizontal != .65f || particleKind != RegionalParticleKind.DUST ||
+        particleSpread != .7f || particleTurbulence != .08f || particleGravity != 0f || particleStretch != 1f
 }
 
 /** Immutable 8-bit weights. Revision is an opaque UUID, not a mutable filename. */
@@ -47,6 +63,19 @@ class RegionMask private constructor(
         return weights[y * width + x].toInt() and 255
     }
     val isEmpty: Boolean = weights.all { it == 0.toByte() }
+    /** Weighted raw pixel centers, not the derived softness/spread mask. Immutable and cached. */
+    val centroid: UV by lazy {
+        if (isEmpty) UV(.5f, .5f) else {
+            var sum = 0L; var x = 0.0; var y = 0.0
+            for (idx in weights.indices) {
+                val w = weights[idx].toInt() and 255
+                sum += w
+                x += (idx % width + .5) * w
+                y += (idx / width + .5) * w
+            }
+            UV((x / sum / width).toFloat().coerceIn(0f,1f), (y / sum / height).toFloat().coerceIn(0f,1f))
+        }
+    }
     fun sample(u: Float, v: Float): Float {
         finite(u, 0f, 1f); finite(v, 0f, 1f)
         val x = (u * width - .5f).coerceIn(0f, width - 1f)
@@ -106,6 +135,18 @@ class RegionProject(
     fun add(name: String, type: RegionType): RegionProject =
         withLayers(layers + RegionLayer(name = name, type = type, mask = RegionMask.empty(sourceWidth, sourceHeight)))
     fun remove(id: String): RegionProject = withLayers(layers.filterNot { it.id == id })
+    /** Reorder within a tool's type without moving any other type's record. */
+    fun moveWithinType(id: String, delta: Int): RegionProject {
+        require(delta == -1 || delta == 1)
+        val index = layers.indexOfFirst { it.id == id }
+        require(index >= 0)
+        val matches = layers.indices.filter { layers[it].type == layers[index].type }
+        val target = matches.getOrNull(matches.indexOf(index) + delta) ?: return this
+        val next = layers.toMutableList()
+        next[index] = layers[target]
+        next[target] = layers[index]
+        return withLayers(next)
+    }
     fun withLayers(value: List<RegionLayer>): RegionProject =
         RegionProject(sourceId, sourceWidth, sourceHeight, value, version)
 }
@@ -116,10 +157,10 @@ data class RegionalRenderSelection(
 )
 fun RegionProject.renderSelection(): RegionalRenderSelection {
     val active = layers.filter { it.enabled && !it.mask.isEmpty }
-    val motion = active.firstOrNull { it.type == RegionType.MOTION && it.params.amplitude > 0 }
-    val emitter = active.firstOrNull { it.type == RegionType.EMITTER && it.params.count > 0 && it.params.opacity > 0 }
-    return RegionalRenderSelection(motion, emitter, active.filter {
-        it.id != motion?.id && it.id != emitter?.id &&
-            (if (it.type == RegionType.MOTION) it.params.amplitude > 0 else it.params.count > 0 && it.params.opacity > 0)
+    val effective = active.filter { it.rendererScene().enabled }
+    val motion = effective.firstOrNull { it.type == RegionType.MOTION }
+    val emitter = effective.firstOrNull { it.type == RegionType.EMITTER }
+    return RegionalRenderSelection(motion, emitter, effective.filter {
+        it.id != motion?.id && it.id != emitter?.id
     }.map { it.id })
 }

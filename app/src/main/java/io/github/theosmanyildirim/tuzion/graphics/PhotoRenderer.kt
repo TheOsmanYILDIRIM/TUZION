@@ -90,6 +90,8 @@ class PhotoRenderer(private val assets: AssetManager) : AutoCloseable {
     private var motions = emptyList<MotionDraw>()
     private var emitters = emptyList<EmitterDraw>()
     private val layerWind = FloatArray(MAX_REGIONAL_LAYERS * 4)
+    private val layerKind = IntArray(MAX_REGIONAL_LAYERS)
+    private val layerShape = FloatArray(MAX_REGIONAL_LAYERS * 4)
     private val layerSamplerNames = List(MAX_REGIONAL_LAYERS) { "uLayerMask$it" }
     private var cachedCrop: CropRect? = null
     private var cachedCropWidth = 0
@@ -158,7 +160,8 @@ class PhotoRenderer(private val assets: AssetManager) : AutoCloseable {
             if (vao == 0) throw RendererFailure("No vertex array")
             GL.glBindVertexArray(vao)
             photoProgram = program("photo", listOf("uPhoto", "uCrop", "uPlacement", "uVisibleQuad", "uExposure", "uSaturation", "uVignette", "uGrade", "uRegionalMask", "uRegionalWind",
-                "uLayerWind[0]", "uLayerCount") + layerSamplerNames)
+                "uLayerWind[0]", "uLayerCount", "uRegionalKind", "uRegionalShape",
+                "uLayerKind[0]", "uLayerShape[0]", "uSourceScale") + layerSamplerNames)
             regionalProgram = program("regional_dust", listOf("uPhase", "uCrop", "uPlacement", "uViewport", "uMotion", "uRadius", "uColor"))
             GL.glDisable(GL.GL_DEPTH_TEST)
             GL.glDisable(GL.GL_CULL_FACE)
@@ -467,11 +470,20 @@ class PhotoRenderer(private val assets: AssetManager) : AutoCloseable {
             GL.glActiveTexture(GL.GL_TEXTURE1)
             GL.glBindTexture(GL.GL_TEXTURE_2D, if (regionalMaskTexture != 0) regionalMaskTexture else photoTexture)
             GL.glUniform1i(p["uRegionalMask"], 1)
+            val shortSide = minOf(photoWidth, photoHeight).toFloat()
+            GL.glUniform2f(p["uSourceScale"], photoWidth / shortSide, photoHeight / shortSide)
             val motion = regional.motion
             if (motion != null && regional.motionActive(motionMaskNonempty)) {
+                GL.glUniform1i(p["uRegionalKind"], motion.kind.code)
+                GL.glUniform4f(p["uRegionalShape"], motion.pivotX, motion.pivotY,
+                    motion.frequency, motion.horizontalRatio)
                 GL.glUniform4f(p["uRegionalWind"], motion.directionX, motion.directionY, motion.amplitude,
                     loopPhase(monotonicNanos, motion.periodNanos))
-            } else GL.glUniform4f(p["uRegionalWind"], 0f, 0f, 0f, 0f)
+            } else {
+                GL.glUniform4f(p["uRegionalWind"], 0f, 0f, 0f, 0f)
+                GL.glUniform1i(p["uRegionalKind"], RegionalMotionKind.WIND.code)
+                GL.glUniform4f(p["uRegionalShape"], .5f, .5f, 4f, .65f)
+            }
             GL.glUniform1i(p["uLayerCount"], motions.size)
             for (i in 0 until MAX_REGIONAL_LAYERS) {
                 GL.glActiveTexture(GL.GL_TEXTURE2 + i)
@@ -484,9 +496,18 @@ class PhotoRenderer(private val assets: AssetManager) : AutoCloseable {
                     layerWind[i * 4 + 1] = m.directionY
                     layerWind[i * 4 + 2] = m.amplitude
                     layerWind[i * 4 + 3] = loopPhase(monotonicNanos, m.periodNanos)
+                    layerKind[i] = m.kind.code
+                    layerShape[i * 4] = m.pivotX
+                    layerShape[i * 4 + 1] = m.pivotY
+                    layerShape[i * 4 + 2] = m.frequency
+                    layerShape[i * 4 + 3] = m.horizontalRatio
                 }
             }
-            if (motions.isNotEmpty()) GL.glUniform4fv(p["uLayerWind[0]"], motions.size, layerWind, 0)
+            if (motions.isNotEmpty()) {
+                GL.glUniform4fv(p["uLayerWind[0]"], motions.size, layerWind, 0)
+                GL.glUniform1iv(p["uLayerKind[0]"], motions.size, layerKind, 0)
+                GL.glUniform4fv(p["uLayerShape[0]"], motions.size, layerShape, 0)
+            }
             GL.glDrawArrays(GL.GL_TRIANGLE_STRIP, 0, 4)
             val emitter = regional.emitter
             val weights = emitterWeights
