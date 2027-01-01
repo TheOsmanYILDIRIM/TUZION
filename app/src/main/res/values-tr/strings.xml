@@ -49,9 +49,6 @@
     <string name="theme_system">Sistem</string>
     <string name="theme_light">Açık</string>
     <string name="theme_dark">Koyu</string>
-    <string name="privacy_title">Tasarımdan itibaren yerel</string>
-    <string name="privacy_body">Hesap veya yükleme yok. Medya seçilen belge sağlayıcısında kalır; burada yalnız meta veriler ve kadraj tercihleri saklanır.</string>
-    <string name="language_body">Varsayılan dil İngilizcedir; Türkçe Android dil ayarını izler.</string>
     <string name="import_invalid">Desteklenen bir fotoğraf veya video belgesi seçin.</string>
     <string name="import_permission">Sağlayıcı kalıcı okuma erişimi vermedi. Başka bir dosya sağlayıcısını deneyin.</string>
     <string name="import_unreadable">Seçilen dosya okunamadı.</string>

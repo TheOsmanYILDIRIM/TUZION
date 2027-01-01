@@ -272,11 +272,6 @@ internal fun Studio(resumeRevision: Int, onThemeChanged: (Boolean) -> Unit) {
                                 ChoiceRow(stringResource(label), theme == value, true) { theme = value; store.setTheme(value) }
                             }
                         }
-                        Panel {
-                            Text(stringResource(R.string.privacy_title), style = MaterialTheme.typography.titleMedium)
-                            Text(stringResource(R.string.privacy_body))
-                            Text(stringResource(R.string.language_body))
-                        }
                     }
                 }
             }

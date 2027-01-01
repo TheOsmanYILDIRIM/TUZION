@@ -50,9 +50,6 @@
     <string name="theme_system">System</string>
     <string name="theme_light">Light</string>
     <string name="theme_dark">Dark</string>
-    <string name="privacy_title">Local by design</string>
-    <string name="privacy_body">No account or upload. Media stays with the selected document provider; only metadata and framing preferences are saved here.</string>
-    <string name="language_body">English is the default; Turkish follows the Android language setting.</string>
     <string name="import_invalid">Choose a supported photo or video document.</string>
     <string name="import_permission">The provider did not grant persistent read access. Try another file provider.</string>
     <string name="import_unreadable">Could not read the selected file.</string>
