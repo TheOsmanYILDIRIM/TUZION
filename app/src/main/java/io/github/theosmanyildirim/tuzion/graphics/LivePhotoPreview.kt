@@ -475,7 +475,15 @@ private class PreviewWorker(context: Context, private val callback: (LivePhotoPr
 
     private fun render() {
         val snapshot = synchronized(lock) {
+            // A callback can leave the Handler queue just before a UI event advances
+            // its deadline. Remove any redundant pending callback before taking latest input.
+            handler.removeCallbacks(frame)
             queue.take()
+            val target = request.target
+            if (request.visible && !request.disposed && request.input != null &&
+                target != null && target.width > 0 && target.height > 0) {
+                lastFrameStartMs = SystemClock.uptimeMillis()
+            }
             request
         }
         // Always release old producer before any destroyed SurfaceTexture.
@@ -508,7 +516,7 @@ private class PreviewWorker(context: Context, private val callback: (LivePhotoPr
         }
         val start = synchronized(lock) {
             if (!previewAccepts(snapshot.workEpoch, request.workEpoch, request.visible, request.disposed)) return
-            SystemClock.uptimeMillis().also { lastFrameStartMs = it }
+            lastFrameStartMs
         }
         try {
             if (preparedSource !== input.photo) {
