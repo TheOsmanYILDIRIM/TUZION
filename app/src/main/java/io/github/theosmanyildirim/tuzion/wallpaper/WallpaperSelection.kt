@@ -3,6 +3,7 @@ package io.github.theosmanyildirim.tuzion.wallpaper
 import android.content.Context
 import android.content.SharedPreferences
 import android.net.Uri
+import io.github.theosmanyildirim.tuzion.graphics.PhotoScene
 
 internal data class Selection(
     val uri: Uri?,
@@ -10,7 +11,8 @@ internal data class Selection(
     val start: Float,
     val end: Float,
     val y: Float,
-    val fps: Int
+    val fps: Int,
+    val effects: PhotoScene = PhotoScene()
 )
 
 internal class WallpaperSelection(private val context: Context, preview: Boolean) {
@@ -35,6 +37,7 @@ internal class WallpaperSelection(private val context: Context, preview: Boolean
                 }.getOrDefault(false)
         }
         return Selection(uri, kind == "video", float("start_x"), float("end_x"),
-            float("anchor_y"), (get("fps") as? Int)?.takeIf { it in setOf(15, 30, 60) } ?: 30)
+            float("anchor_y"), sanitizeFps(get("fps")),
+            if (kind == "photo") readEffects(::get) else PhotoScene())
     }
 }
