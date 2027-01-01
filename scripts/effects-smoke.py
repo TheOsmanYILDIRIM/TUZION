@@ -1,0 +1,134 @@
+"""Real user-interface regression on the integrated GLES implementation.
+Run existing SAF/import/apply/cancel regression first; no preference injection.
+"""
+import runpy
+import time
+import subprocess
+import re
+
+h = runpy.run_path("scripts/phone-framing-smoke.py")
+adb, shot, dump, wait_node, tap, prefs, active_values = (
+    h[k] for k in ("adb", "shot", "dump", "wait_node", "tap", "prefs", "active_values"))
+OUT, PACKAGE = h["OUT"], h["PACKAGE"]
+
+def scroll_find(label, name, attempts=8, direction=1):
+    for i in range(attempts):
+        doc = dump(name)
+        for n in doc.iter("node"):
+            if n.get("package") != PACKAGE:
+                continue
+            if label.casefold() in (n.get("text", "").casefold(), n.get("content-desc", "").casefold()):
+                b = list(map(int, re.findall(r"\d+", n.get("bounds", ""))))
+                if len(b) == 4 and b[2]-b[0] > 0 and b[3]-b[1] > 10:
+                    return b
+        y1, y2 = (1050, 640) if direction > 0 else (640, 1050)
+        adb("shell", "input", "swipe", "320", str(y1), "320", str(y2), "350")
+        time.sleep(.6)
+    shot(name + "-missing")
+    raise AssertionError("Missing scrollable control: " + label)
+
+def click(b):
+    adb("shell", "input", "tap", str((b[0]+b[2])//2), str((b[1]+b[3])//2))
+    time.sleep(.8)
+
+def slider(label, fraction, name):
+    b = scroll_find(label, name)
+    x = round(b[0]+(b[2]-b[0]) * fraction)
+    adb("shell", "input", "tap", str(x), str((b[1]+b[3])//2))
+    time.sleep(1)
+
+def pixels(name, b):
+    x0,y0,x1,y1 = b
+    # Trim edge radius and letterboxing; inspect actual rendered pixels, not whole UI.
+    dx=max(2,(x1-x0)//8); dy=max(2,(y1-y0)//8)
+    w=x1-x0-2*dx; h=y1-y0-2*dy
+    assert w>10 and h>10, b
+    return subprocess.check_output(["convert",str(OUT/(name+".png")),
+        "-crop",f"{w}x{h}+{x0+dx}+{y0+dy}","+repage","-depth","8","rgb:-"])
+
+def mean(data):
+    return sum(data)/len(data)
+
+def delta(a,b):
+    assert len(a)==len(b) and len(a)>0
+    return sum(abs(x-y)>6 for x,y in zip(a,b))
+
+def preview_bounds(name):
+    return wait_node(["Live effect preview"],name,PACKAGE,seconds=25)
+
+adb("shell","cmd","uimode","night","no")
+tap(["Library"], "effects-library", PACKAGE)
+baseline = active_values(prefs("effects-active-before"))
+click(scroll_find("Edit effects","open-effects"))
+# Scroll sufficiently to expose the whole card and the slider below it.
+slider_b=scroll_find("Exposure","exposure-control")
+b=preview_bounds("gpu-identity")
+time.sleep(1)
+shot("effects-identity")
+identity=pixels("effects-identity",b)
+assert mean(identity)>25,"Unrendered/black preview"
+slider("Exposure",.88,"exposure-positive")
+b2=preview_bounds("gpu-exposure")
+time.sleep(1)
+shot("effects-exposure")
+bright=pixels("effects-exposure",b2)
+assert mean(bright)>mean(identity)+12, (mean(identity),mean(bright))
+draft=prefs("effects-draft-exposure")
+assert float(draft["draft_fx_exposure"])>.5,draft
+assert active_values(draft)==baseline,"Draft effect changed active wallpaper"
+tap(["Set wallpaper"],"apply-exposure",PACKAGE)
+time.sleep(2)
+assert float(prefs("effects-active-exposure")["active_fx_exposure"])>.5
+adb("shell","input","keyevent","KEYCODE_HOME")
+time.sleep(3)
+shot("effects-home-exposure")
+# Same launcher, same crop, stable upper-middle region away from app icons.
+home_region=(120,330,600,850)
+base_home=pixels("home-wallpaper-applied",home_region)
+bright_home=pixels("effects-home-exposure",home_region)
+assert mean(bright_home)>mean(base_home)+8,(mean(base_home),mean(bright_home))
+adb("shell","am","start","-W","-n",PACKAGE+"/.MainActivity")
+time.sleep(2)
+# Activity recreation may collapse the editor. Reopen only if needed.
+doc=dump("return-effects")
+if not any(n.get("text")=="Close" for n in doc.iter("node")):
+    try:
+        click(scroll_find("Edit effects","reopen-effects",attempts=3))
+    except AssertionError:
+        pass
+click(scroll_find("Dust","select-dust"))
+slider("Particle count",.99,"dust-count")
+assert int(prefs("effects-draft-dust")["draft_fx_dust_count"])>150
+click(scroll_find("Parameter: Particle count","dust-parameter"))
+tap(["Particle radius"],"dust-radius-option",PACKAGE)
+slider("Particle radius",.98,"dust-radius")
+click(scroll_find("Parameter: Particle radius","dust-parameter-radius"))
+tap(["Particle opacity"],"dust-opacity-option",PACKAGE)
+slider("Particle opacity",.98,"dust-opacity")
+b=preview_bounds("gpu-dust")
+shot("effects-dust-a")
+time.sleep(1.1)
+shot("effects-dust-b")
+a=pixels("effects-dust-a",b); d=pixels("effects-dust-b",b)
+assert delta(a,d)>20,"No changing pixels in live dust preview"
+tap(["Set wallpaper"],"apply-dust",PACKAGE)
+time.sleep(2)
+assert int(prefs("effects-active-dust")["active_fx_dust_count"])>150
+adb("shell","input","keyevent","KEYCODE_HOME")
+time.sleep(3)
+shot("effects-home-dust-a")
+time.sleep(1.2)
+shot("effects-home-dust-b")
+a=pixels("effects-home-dust-a",home_region); d=pixels("effects-home-dust-b",home_region)
+assert delta(a,d)>100,"No changing pixels in live wallpaper"
+adb("shell","input","keyevent","KEYCODE_SLEEP")
+time.sleep(2)
+adb("shell","input","keyevent","KEYCODE_WAKEUP")
+adb("shell","input","keyevent","82")
+time.sleep(3)
+shot("effects-home-resumed")
+adb("shell","am","start","-W","-n",PACKAGE+"/.MainActivity")
+time.sleep(2)
+shot("effects-editor-resumed")
+(OUT/"effects-logcat.txt").write_bytes(adb("logcat","-d","-s","TuzionWallpaper","TuzionPhotoPreview"))
+print("Integrated real GLES preview, draft/active exposure and animated dust pixel regression passed.")

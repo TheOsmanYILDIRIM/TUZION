@@ -1,8 +1,6 @@
 package io.github.theosmanyildirim.tuzion.ui
 
 import android.graphics.Bitmap
-import androidx.compose.foundation.Canvas
-import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
@@ -11,17 +9,15 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.unit.IntOffset
-import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import io.github.theosmanyildirim.tuzion.R
 import io.github.theosmanyildirim.tuzion.graphics.PhotoCrop
 import io.github.theosmanyildirim.tuzion.graphics.PhotoScene
-import io.github.theosmanyildirim.tuzion.graphics.coverCrop
+import io.github.theosmanyildirim.tuzion.graphics.LivePhotoPreview
+import io.github.theosmanyildirim.tuzion.graphics.LivePhotoPreviewStatus
 import kotlin.math.roundToInt
 
 private enum class EffectGroup(val label: Int) {
@@ -148,25 +144,13 @@ internal fun PhotoEffectsEditor(
     }
 }
 
-/** Integration seam. Replace this body with graphics.LivePhotoPreview(photo, scene, fps, modifier).
- * This branch deliberately displays the unprocessed crop, not simulated or claimed GPU effects. */
+/** Actual GLES preview, sharing the same kernels with the wallpaper service. */
 @Composable
 internal fun PhotoEffectPreviewSlot(photo: Bitmap, scene: PhotoScene, fps: Int, modifier: Modifier = Modifier) {
-    val image = remember(photo) { photo.asImageBitmap() }
-    val description = stringResource(R.string.fx_unprocessed_preview)
-    Box(modifier.background(MaterialTheme.colorScheme.surface).semantics { contentDescription = description }) {
-        Canvas(Modifier.fillMaxSize()) {
-            val dw = size.width.roundToInt()
-            val dh = size.height.roundToInt()
-            if (dw <= 0 || dh <= 0) return@Canvas
-            val rect = coverCrop(image.width, image.height, dw, dh, scene.crop)
-            val sw = (rect.width * image.width).roundToInt().coerceIn(1, image.width)
-            val sh = (rect.height * image.height).roundToInt().coerceIn(1, image.height)
-            val x = (rect.x * image.width).roundToInt().coerceIn(0, image.width - sw)
-            val y = (rect.y * image.height).roundToInt().coerceIn(0, image.height - sh)
-            drawImage(image, srcOffset = IntOffset(x, y), srcSize = IntSize(sw, sh), dstSize = IntSize(dw, dh))
-        }
-        Text(description, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurface,
-            modifier = Modifier.align(Alignment.BottomCenter).background(MaterialTheme.colorScheme.surface).padding(4.dp))
-    }
+    var status by remember(photo) { mutableStateOf(LivePhotoPreviewStatus.PREPARING) }
+    val description = stringResource(R.string.fx_live_preview)
+    LivePhotoPreview(photo, scene, fps, modifier.then(
+        if (status == LivePhotoPreviewStatus.RENDERED) Modifier.semantics { contentDescription = description }
+        else Modifier
+    )) { status = it }
 }

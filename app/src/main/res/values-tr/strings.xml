@@ -96,4 +96,5 @@
     <string name="fx_next_seed">Deseni değiştir</string>
     <string name="fx_reset">Efektleri sıfırla</string>
     <string name="fx_unprocessed_preview">İşlenmemiş önizleme</string>
+    <string name="fx_live_preview">Canlı efekt önizlemesi</string>
 </resources>

@@ -97,4 +97,5 @@
     <string name="fx_next_seed">Change pattern</string>
     <string name="fx_reset">Reset effects</string>
     <string name="fx_unprocessed_preview">Unprocessed preview</string>
+    <string name="fx_live_preview">Live effect preview</string>
 </resources>
