@@ -12,6 +12,9 @@ import android.view.Surface
 import io.github.theosmanyildirim.tuzion.graphics.PhotoRenderer
 import io.github.theosmanyildirim.tuzion.graphics.PhotoScene
 import io.github.theosmanyildirim.tuzion.graphics.RendererFailure
+import io.github.theosmanyildirim.tuzion.graphics.RegionalScene
+import io.github.theosmanyildirim.tuzion.regional.RegionRenderInput
+import io.github.theosmanyildirim.tuzion.regional.toOpaqueBitmap
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
@@ -34,7 +37,8 @@ internal fun normalizeEffectPhoto(raw: Bitmap): Bitmap {
     return result
 }
 
-internal data class EffectFrame(val photo: Bitmap, val scene: PhotoScene, val fps: Int)
+internal data class EffectFrame(val photo: Bitmap, val scene: PhotoScene, val fps: Int,
+                                val regional: RegionRenderInput = RegionRenderInput())
 
 /** Main submits at most one frame at a time. All EGL calls live on a single private owner.
  * The Surface and immutable photo remain caller-owned; the temporary mask is recycled after upload.
@@ -60,12 +64,15 @@ internal class EffectSession(
     private var uploadedWind = false
     private var revision = 0L
     private var lastScene: PhotoScene? = null
+    private var lastRegional: RegionalScene? = null
+    private val regionalUploads = RegionalUploadState()
 
-    fun render(frame: EffectFrame, done: (Throwable?) -> Unit) {
+    fun render(frame: EffectFrame, done: (Throwable?, Boolean) -> Unit) {
         if (stopping) return
         owner.execute {
             if (stopping) return@execute
             var failure: Throwable? = null
+            var regionalAnimation = false
             try {
                 val gl = renderer ?: PhotoRenderer(assets).also {
                     renderer = it
@@ -73,7 +80,8 @@ internal class EffectSession(
                 }
                 if (!stopping) {
                     val wind = frame.scene.windAmplitude > 0f
-                    if (uploaded !== frame.photo || uploadedWind != wind) {
+                    val photoUploaded = uploaded !== frame.photo || uploadedWind != wind
+                    if (photoUploaded) {
                         val mask = if (wind) Bitmap.createBitmap(frame.photo.width, frame.photo.height,
                             Bitmap.Config.ARGB_8888, false, ColorSpace.get(ColorSpace.Named.SRGB)).apply {
                             eraseColor(Color.WHITE)
@@ -89,15 +97,39 @@ internal class EffectSession(
                         if (!gl.submit(generation, frame.scene)) throw RendererFailure("Scene rejected")
                         lastScene = frame.scene
                     }
-                    if (!stopping && !gl.draw(generation, SystemClock.elapsedRealtimeNanos()))
-                        throw RendererFailure("Frame not presented (surface size or generation)")
+                    if (!stopping && lastRegional != frame.regional.scene) {
+                        if (!gl.submitRegional(generation, frame.regional.scene))
+                            throw RendererFailure("Regional scene rejected")
+                        lastRegional = frame.regional.scene
+                    }
+                    if (!stopping && regionalUploads.needsUpload(frame.regional.maskKey, photoUploaded)) {
+                        var motion: Bitmap? = null
+                        var emitter: Bitmap? = null
+                        try {
+                            motion = frame.regional.motionMask?.toOpaqueBitmap()
+                            emitter = frame.regional.emitterMask?.toOpaqueBitmap()
+                            if (!stopping) {
+                                if (!gl.uploadRegionalMasks(generation, regionalUploads.nextRevision(), motion, emitter))
+                                    throw RendererFailure("Regional masks rejected")
+                                regionalUploads.uploaded(frame.regional.maskKey)
+                            }
+                        } finally {
+                            motion?.recycle()
+                            emitter?.recycle()
+                        }
+                    }
+                    if (!stopping) {
+                        if (!gl.draw(generation, SystemClock.elapsedRealtimeNanos()))
+                            throw RendererFailure("Frame not presented (surface size or generation)")
+                        regionalAnimation = gl.regionalAnimationActive(generation)
+                    }
                 }
             } catch (e: Exception) {
                 failure = e
             } catch (e: OutOfMemoryError) {
                 failure = e
             }
-            if (!stopping) main.post { done(failure) }
+            if (!stopping) main.post { done(failure, regionalAnimation) }
         }
     }
 
