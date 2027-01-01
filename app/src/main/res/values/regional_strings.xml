@@ -1,0 +1,39 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="regional_viewport">Source photo mask painting viewport</string>
+    <string name="regional_source_error">Photo unavailable or source aspect differs</string>
+    <string name="regional_edit_error">Stroke could not be applied. Try a shorter stroke.</string>
+    <string name="regional_overflow">%1$d enabled regions exceed the current live renderer limit</string>
+    <string name="regional_motion">Motion</string>
+    <string name="regional_emitter">Emitter</string>
+    <string name="regional_layers">Regions</string>
+    <string name="regional_brush">Brush</string>
+    <string name="regional_parameters">Settings</string>
+    <string name="regional_mask_overlay">Mask overlay</string>
+    <string name="regional_fit">Fit</string>
+    <string name="regional_undo">Undo</string>
+    <string name="regional_redo">Redo</string>
+    <string name="regional_add_motion">Add motion</string>
+    <string name="regional_add_emitter">Add emitter</string>
+    <string name="regional_name">Region name</string>
+    <string name="regional_rename">Rename</string>
+    <string name="regional_enabled">Enabled</string>
+    <string name="regional_switch_type">Change type</string>
+    <string name="regional_delete">Delete</string>
+    <string name="regional_paint">Paint</string>
+    <string name="regional_erase">Erase / pin</string>
+    <string name="regional_clear">Clear mask</string>
+    <string name="regional_radius">Brush radius</string>
+    <string name="regional_strength">Strength</string>
+    <string name="regional_hardness">Hardness</string>
+    <string name="regional_direction">Direction (degrees)</string>
+    <string name="regional_arrow">Direction arrow</string>
+    <string name="regional_amplitude">Motion amplitude (UV)</string>
+    <string name="regional_period">Period (s)</string>
+    <string name="regional_count">Particle count</string>
+    <string name="regional_opacity">Opacity</string>
+    <string name="regional_particle_radius">Particle radius</string>
+    <string name="regional_speed">Speed (UV/s)</string>
+    <string name="regional_lifetime">Lifetime (s)</string>
+    <string name="regional_eyedropper">Sample source color</string>
+</resources>

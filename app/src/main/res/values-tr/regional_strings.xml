@@ -1,0 +1,39 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="regional_viewport">Kaynak fotoğraf maske boyama alanı</string>
+    <string name="regional_source_error">Fotoğraf kullanılamıyor veya kaynak oranı farklı</string>
+    <string name="regional_edit_error">Fırça darbesi uygulanamadı. Daha kısa bir hareket deneyin.</string>
+    <string name="regional_overflow">%1$d etkin bölge mevcut canlı işleyici sınırını aşıyor</string>
+    <string name="regional_motion">Hareket</string>
+    <string name="regional_emitter">Yayıcı</string>
+    <string name="regional_layers">Bölgeler</string>
+    <string name="regional_brush">Fırça</string>
+    <string name="regional_parameters">Ayarlar</string>
+    <string name="regional_mask_overlay">Maske katmanı</string>
+    <string name="regional_fit">Sığdır</string>
+    <string name="regional_undo">Geri al</string>
+    <string name="regional_redo">Yinele</string>
+    <string name="regional_add_motion">Hareket ekle</string>
+    <string name="regional_add_emitter">Yayıcı ekle</string>
+    <string name="regional_name">Bölge adı</string>
+    <string name="regional_rename">Adlandır</string>
+    <string name="regional_enabled">Etkin</string>
+    <string name="regional_switch_type">Türü değiştir</string>
+    <string name="regional_delete">Sil</string>
+    <string name="regional_paint">Boya</string>
+    <string name="regional_erase">Sil / sabitle</string>
+    <string name="regional_clear">Maskeyi temizle</string>
+    <string name="regional_radius">Fırça yarıçapı</string>
+    <string name="regional_strength">Güç</string>
+    <string name="regional_hardness">Sertlik</string>
+    <string name="regional_direction">Yön (derece)</string>
+    <string name="regional_arrow">Yön oku</string>
+    <string name="regional_amplitude">Hareket genliği (UV)</string>
+    <string name="regional_period">Periyot (sn)</string>
+    <string name="regional_count">Parçacık sayısı</string>
+    <string name="regional_opacity">Opaklık</string>
+    <string name="regional_particle_radius">Parçacık yarıçapı</string>
+    <string name="regional_speed">Hız (UV/sn)</string>
+    <string name="regional_lifetime">Yaşam süresi (sn)</string>
+    <string name="regional_eyedropper">Kaynaktan renk al</string>
+</resources>

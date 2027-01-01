@@ -97,4 +97,24 @@
     <string name="fx_reset">Efektleri sıfırla</string>
     <string name="fx_unprocessed_preview">İşlenmemiş önizleme</string>
     <string name="fx_live_preview">Canlı efekt önizlemesi</string>
+    <string name="editor_back">Geri</string>
+    <string name="editor_source_fit">Tam görsel</string>
+    <string name="editor_wallpaper_crop">Duvar kâğıdı kadrajı</string>
+    <string name="editor_motion">Hareket</string>
+    <string name="editor_particles">Parçacıklar</string>
+    <string name="editor_legacy">Eski efektler</string>
+    <string name="editor_tools_close">Araçları gizle</string>
+    <string name="editor_fit_hint">Beyaz: başlangıç · altın: bitiş. Tutamacı sürükleyin; iki parmakla yakınlaştırın.</string>
+    <string name="editor_zoom_reset">Yakınlaştırmayı sıfırla</string>
+    <string name="editor_region_unavailable">Bölgesel düzenleme henüz bağlanmadı. Özgün fotoğraf gösteriliyor.</string>
+    <string name="editor_color_pending">Kontrast, sıcaklık, gölgeler ve parlak alanlar yeni görüntüleyici bağlanana kadar kullanılamaz; kayıtları korunur.</string>
+    <string name="editor_color_reset">Rengi sıfırla</string>
+    <string name="fx_contrast">Kontrast</string>
+    <string name="fx_temperature">Sıcaklık</string>
+    <string name="fx_shadows">Gölgeler</string>
+    <string name="fx_highlights">Parlak alanlar</string>
+    <string name="editor_legacy_hint">Önceki kayıtlardaki tüm görsel dalgası ve tozu. Bunlar bölgesel maske veya yayıcı değildir.</string>
+    <string name="editor_legacy_reset">Eski efektleri sıfırla</string>
+    <string name="editor_source_original">Özgün kaynak kadrajı</string>
+    <string name="editor_color_preview">Fotoğraf renk önizlemesi</string>
 </resources>
