@@ -225,4 +225,13 @@ class PreviewPolicyTest {
         assertEquals(setOf("b"), cache.retainedLayers(input.layerMaskKey))
     }
 
+    @Test fun fullWorkspaceGpuPlacementClipsWithoutOversizedViewport() {
+        val fit = PreviewPlacement(400, 640, .25f, .10f, .5f, .8f)
+        assertEquals(PreviewScissor(200, 80, 400, 640), fit.scissor(800,800))
+        val zoom = PreviewPlacement(400,640,-1.5f,-2f,4f,5f)
+        assertEquals(PreviewScissor(0,0,800,800), zoom.scissor(800,800))
+        val partial = PreviewPlacement(400,640,.25f,-.25f,.5f,1f)
+        assertEquals(PreviewScissor(200,200,400,600), partial.scissor(800,800))
+    }
+
 }

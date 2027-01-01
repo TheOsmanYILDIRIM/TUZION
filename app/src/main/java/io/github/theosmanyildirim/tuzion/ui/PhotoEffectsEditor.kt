@@ -12,6 +12,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import io.github.theosmanyildirim.tuzion.R
 import io.github.theosmanyildirim.tuzion.graphics.PhotoScene
+import io.github.theosmanyildirim.tuzion.graphics.PreviewPlacement
 import io.github.theosmanyildirim.tuzion.graphics.LivePhotoPreview
 import io.github.theosmanyildirim.tuzion.graphics.LivePhotoPreviewStatus
 import io.github.theosmanyildirim.tuzion.graphics.RegionalLivePhotoPreview
@@ -103,6 +104,8 @@ internal const val PREVIEW_PLAYBACK_BOUND = true
 @Composable
 internal fun RegionalPreviewSlot(photo: Bitmap, scene: PhotoScene, fps: Int,
     regional: RegionRenderInput, modifier: Modifier = Modifier, playing: Boolean = true,
+    placement: PreviewPlacement? = null,
     onStatus: (LivePhotoPreviewStatus) -> Unit = {}) {
-    RegionalLivePhotoPreview(photo, scene, fps, regional, modifier, playing = playing, onStatus = onStatus)
+    RegionalLivePhotoPreview(photo, scene, fps, regional, modifier, playing = playing,
+        placement = placement, onStatus = onStatus)
 }
