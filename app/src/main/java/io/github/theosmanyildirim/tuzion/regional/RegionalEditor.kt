@@ -307,9 +307,10 @@ internal fun RegionalEditor(project: RegionProject, type: RegionType, state: Reg
                 }
             }
             TextButton(enabled = allowed && project.layers.size < MAX_REGIONS, onClick = {
-                val next = latest.add(name + " " + (latest.layers.size + 1), type)
-                state.select(next.layers.last())
-                changed(next)
+                val added = latest.add(name + " " + (latest.layers.size + 1), type)
+                val fresh = added.layers.last().let { it.copy(params=it.params.copy(edgeSoftness=.02f)) }
+                state.select(fresh)
+                changed(added.replace(fresh))
             }) { Text(stringResource(if (motion) R.string.regional_add_motion else R.string.regional_add_emitter)) }
         }
         if (selected != null) {

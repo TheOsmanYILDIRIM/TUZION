@@ -104,8 +104,7 @@ class RegionProject(
         return withLayers(layers.map { if (it.id == layer.id) layer else it })
     }
     fun add(name: String, type: RegionType): RegionProject =
-        withLayers(layers + RegionLayer(name = name, type = type, mask = RegionMask.empty(sourceWidth, sourceHeight),
-            params = RegionParams(edgeSoftness = .02f)))
+        withLayers(layers + RegionLayer(name = name, type = type, mask = RegionMask.empty(sourceWidth, sourceHeight)))
     fun remove(id: String): RegionProject = withLayers(layers.filterNot { it.id == id })
     fun withLayers(value: List<RegionLayer>): RegionProject =
         RegionProject(sourceId, sourceWidth, sourceHeight, value, version)

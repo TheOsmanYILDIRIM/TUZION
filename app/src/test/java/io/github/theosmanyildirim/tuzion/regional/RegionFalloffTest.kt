@@ -120,7 +120,7 @@ class RegionFalloffTest {
         assertEquals(old.layers,store.loadActive(old.sourceId)!!.layers)
         assertArrayEquals(bytes,file.readBytes())
         assertEquals(1,dir.listFiles()!!.count{it.name.endsWith(".png")})
-        assertEquals(.02f,old.add("New",RegionType.EMITTER).layers.last().params.edgeSoftness,0f)
+        assertEquals(0f,old.add("New",RegionType.EMITTER).layers.last().params.edgeSoftness,0f)
         assertThrows(IllegalArgumentException::class.java){RegionParams(spread=Float.NaN)}
         assertThrows(IllegalArgumentException::class.java){RegionParams(edgeSoftness=.16f)}
     }
