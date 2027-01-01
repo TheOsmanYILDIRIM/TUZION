@@ -21,6 +21,11 @@ import android.view.TextureView
 import android.view.View
 import android.view.ViewTreeObserver
 import androidx.compose.foundation.background
+import androidx.compose.foundation.Canvas as PreviewCanvas
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.IntSize
+import kotlin.math.roundToInt
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.material3.MaterialTheme
@@ -92,6 +97,7 @@ fun RegionalLivePhotoPreview(
     var status by remember { mutableStateOf(LivePhotoPreviewStatus.PREPARING) }
     val callback by rememberUpdatedState(onStatus)
     val turkish = LocalConfiguration.current.locales[0].language == "tr"
+    val fallbackPhoto = remember(photo) { photo.asImageBitmap() }
     Box(modifier) {
         AndroidView(
             factory = { context ->
@@ -106,17 +112,28 @@ fun RegionalLivePhotoPreview(
             update = { it.submit(photo, previewScene(scene), previewFps(fps), regional, playing) },
         )
         if (status == LivePhotoPreviewStatus.PREPARING || status == LivePhotoPreviewStatus.UNAVAILABLE) {
-            Box(
-                Modifier.fillMaxSize().background(MaterialTheme.colorScheme.surface),
-                contentAlignment = Alignment.Center,
-            ) {
-                val label = if (status == LivePhotoPreviewStatus.UNAVAILABLE) {
-                    if (turkish) "Canlı önizleme kullanılamıyor" else "Live preview unavailable"
-                } else {
-                    if (turkish) "Önizleme hazırlanıyor" else "Preparing preview"
-                }
-                Text(label, color = MaterialTheme.colorScheme.onSurface)
+            // Never replace an available source with a black or opaque loading
+            // panel. This is explicitly a static source fallback, not effect success.
+            PreviewCanvas(Modifier.fillMaxSize()) {
+                val w = size.width.roundToInt().coerceAtLeast(1)
+                val h = size.height.roundToInt().coerceAtLeast(1)
+                val crop = coverCrop(photo.width, photo.height, w, h, previewScene(scene).crop)
+                val sw = (crop.width * photo.width).roundToInt().coerceIn(1, photo.width)
+                val sh = (crop.height * photo.height).roundToInt().coerceIn(1, photo.height)
+                drawImage(fallbackPhoto,
+                    srcOffset = IntOffset((crop.x * photo.width).roundToInt().coerceIn(0, photo.width - sw),
+                        (crop.y * photo.height).roundToInt().coerceIn(0, photo.height - sh)),
+                    srcSize = IntSize(sw, sh), dstSize = IntSize(w, h))
             }
+            val label = if (status == LivePhotoPreviewStatus.UNAVAILABLE) {
+                if (turkish) "Efekt önizlemesi kullanılamıyor" else "Effect preview unavailable"
+            } else {
+                if (turkish) "Efekt önizlemesi hazırlanıyor" else "Preparing effect preview"
+            }
+            Text(label, modifier = Modifier.align(Alignment.TopEnd)
+                .background(MaterialTheme.colorScheme.surface),
+                color = MaterialTheme.colorScheme.onSurface,
+                style = MaterialTheme.typography.labelSmall)
         } else if (status == LivePhotoPreviewStatus.UPDATING) {
             // Keep the last valid pixels; this is a pending edit, not a failed or new render.
             Text(
@@ -143,7 +160,11 @@ private class PreviewTextureView(
     private var disposed = false
     private var aggregatedVisible = false
     private val visibleRect = Rect()
-    private val lifecycleObserver = LifecycleEventObserver { _, _ -> syncGate() }
+    private val lifecycleObserver = LifecycleEventObserver { _, event ->
+        syncGate()
+        if (event == Lifecycle.Event.ON_START || event == Lifecycle.Event.ON_RESUME)
+            post { syncGate() }
+    }
     private val scrollObserver = ViewTreeObserver.OnScrollChangedListener { syncGate() }
     private val layoutObserver = ViewTreeObserver.OnGlobalLayoutListener { syncGate() }
     private val receiver = object : BroadcastReceiver() {
@@ -193,6 +214,16 @@ private class PreviewTextureView(
         super.onVisibilityAggregated(isVisible)
         aggregatedVisible = isVisible
         syncGate()
+    }
+
+    override fun onWindowVisibilityChanged(visibility: Int) {
+        super.onWindowVisibilityChanged(visibility)
+        post { syncGate() }
+    }
+
+    override fun onWindowFocusChanged(hasWindowFocus: Boolean) {
+        super.onWindowFocusChanged(hasWindowFocus)
+        if (hasWindowFocus) post { syncGate() }
     }
 
     private fun syncGate() {
@@ -261,6 +292,7 @@ private class PreviewInput(
 private data class PreviewRequest(
     val serial: Long, val target: PreviewTarget?, val input: PreviewInput?,
     val visible: Boolean, val disposed: Boolean, val workEpoch: Long = 0L,
+    val producerEpoch: Long = 0L,
 )
 
 /**
@@ -297,6 +329,7 @@ private class PreviewWorker(context: Context, private val callback: (LivePhotoPr
     // Worker-only fields.
     private var renderer: PhotoRenderer? = null
     private var attached: PreviewTarget? = null
+    private var attachedProducerEpoch = -1L
     private var surface: Surface? = null
     private var preparedSource: Bitmap? = null
     private var prepared: Bitmap? = null
@@ -351,7 +384,16 @@ private class PreviewWorker(context: Context, private val callback: (LivePhotoPr
     }
 
     fun visible(value: Boolean) = synchronized(lock) {
-        if (!request.disposed && request.visible != value) changeLocked(request.copy(visible = value))
+        if (!request.disposed && request.visible != value) {
+            // Hide invalidates the old producer even if a fast return coalesces
+            // the hide/show events before the worker reaches its next callback.
+            if (!value) {
+                hasPresented = false
+                reportLocked(LivePhotoPreviewStatus.PREPARING)
+            }
+            changeLocked(request.copy(visible = value,
+                producerEpoch = request.producerEpoch + if (!value) 1L else 0L))
+        }
     }
 
     fun surface(texture: SurfaceTexture, width: Int, height: Int) = synchronized(lock) {
@@ -417,6 +459,7 @@ private class PreviewWorker(context: Context, private val callback: (LivePhotoPr
             surface?.release()
             surface = null
             attached = null
+            attachedProducerEpoch = -1L
             uploadedPhoto = null
             uploadedMask = null
             submitted = null
@@ -475,8 +518,17 @@ private class PreviewWorker(context: Context, private val callback: (LivePhotoPr
             }
             request
         }
-        // Always release old producer before any destroyed SurfaceTexture.
-        if (attached?.generation != snapshot.target?.generation || snapshot.disposed) releaseSurface()
+        // A hidden consumer may lose its buffers/context while the wallpaper
+        // itself acquires GLES. Recreate only the producer on resume; keep the
+        // TextureView, decoded photo, draft, camera and accumulated clock.
+        val resetProducer = previewProducerNeedsReset(
+            attached?.let { attachedProducerEpoch }, snapshot.producerEpoch,
+            snapshot.visible, snapshot.disposed)
+        if (attached?.generation != snapshot.target?.generation || resetProducer) releaseSurface()
+        if (resetProducer) {
+            renderer?.close()
+            renderer = null
+        }
         synchronized(lock) {
             // A destruction may have arrived while a frame was running. Never release the
             // consumer still referenced by the current EGL producer; next pass detaches it.
@@ -531,6 +583,7 @@ private class PreviewWorker(context: Context, private val callback: (LivePhotoPr
                 surface = output
                 // Record before attach so failure cleanup releases even a partial attachment.
                 attached = target
+                attachedProducerEpoch = snapshot.producerEpoch
                 engine.attach(output, target.generation, target.width, target.height)
             } else if (attached?.width != target.width || attached?.height != target.height) {
                 check(engine.resize(target.generation, target.width, target.height))
@@ -564,7 +617,7 @@ private class PreviewWorker(context: Context, private val callback: (LivePhotoPr
                 try {
                     for (layer in regional.renderLayers) {
                         if (!isCurrent(snapshot)) return
-                        if (layer.id !in retained) changed[layer.id] = layer.mask.toOpaqueBitmap()
+                        if (layer.id !in retained) changed[layer.id] = layer.toOpaqueBitmap()
                     }
                     if (!isCurrent(snapshot)) return
                     check(engine.uploadRegionalLayerMasks(target.generation, ++regionalUploadRevision,

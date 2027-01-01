@@ -16,3 +16,6 @@ fun RegionMask.toOpaqueBitmap(): Bitmap {
     bitmap.setHasAlpha(false)
     return bitmap
 }
+
+/** Shared worker-side conversion for editor and wallpaper, including future layer falloff. */
+fun RegionRenderLayer.toOpaqueBitmap(): Bitmap = mask.toOpaqueBitmap()

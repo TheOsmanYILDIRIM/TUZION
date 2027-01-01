@@ -196,4 +196,13 @@ class PreviewPolicyTest {
         assertTrue(cache.retainedLayers(next.layerMaskKey).isEmpty())
     }
 
+    @Test fun producerRecoverySurvivesCoalescedHideAndShow() {
+        assertFalse(previewProducerNeedsReset(7, 7, true, false))
+        assertTrue(previewProducerNeedsReset(7, 8, true, false))
+        assertTrue(previewProducerNeedsReset(7, 7, false, false))
+        assertTrue(previewProducerNeedsReset(7, 7, true, true))
+        assertFalse(previewProducerNeedsReset(null, 8, true, false))
+        assertFalse(previewProducerNeedsReset(8, 8, true, false))
+    }
+
 }

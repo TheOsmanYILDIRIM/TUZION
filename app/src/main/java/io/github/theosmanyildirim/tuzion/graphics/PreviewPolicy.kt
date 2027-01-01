@@ -117,3 +117,8 @@ internal class PreviewFrameQueue {
     }
     fun take() { due = Long.MAX_VALUE }
 }
+
+/** Rebuild only the EGL producer after a hidden interval, including coalesced hide/show. */
+internal fun previewProducerNeedsReset(attachedEpoch: Long?, requestedEpoch: Long,
+    visible: Boolean, disposed: Boolean): Boolean =
+    !visible || disposed || (attachedEpoch != null && attachedEpoch != requestedEpoch)

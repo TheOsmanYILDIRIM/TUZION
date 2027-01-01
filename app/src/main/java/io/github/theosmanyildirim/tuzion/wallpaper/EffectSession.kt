@@ -108,7 +108,7 @@ internal class EffectSession(
                         val changed = LinkedHashMap<String, Bitmap>()
                         try {
                             for (layer in frame.regional.renderLayers) {
-                                if (layer.id !in retained) changed[layer.id] = layer.mask.toOpaqueBitmap()
+                                if (layer.id !in retained) changed[layer.id] = layer.toOpaqueBitmap()
                             }
                             if (!stopping) {
                                 if (!gl.uploadRegionalLayerMasks(generation, regionalUploads.nextRevision(), changed, retained))

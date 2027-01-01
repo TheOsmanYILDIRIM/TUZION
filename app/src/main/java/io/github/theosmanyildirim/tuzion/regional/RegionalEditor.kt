@@ -48,7 +48,7 @@ private fun overlay(mask: RegionMask): MaskOverlay {
     val pixels = IntArray(weights.size) { i ->
         val a = weights[i].toInt() and 255
         sum += a; sx += (i % mask.width + .5) * a; sy += (i / mask.width + .5) * a
-        ((a * 145 / 255) shl 24) or 0x0000dfff
+        ((a * 75 / 255) shl 24) or 0x0000dfff
     }
     val image = Bitmap.createBitmap(pixels,mask.width,mask.height,Bitmap.Config.ARGB_8888).asImageBitmap()
     val center = if (sum == 0L) UV(.5f,.5f) else UV((sx/sum/mask.width).toFloat().coerceIn(0f,1f),
@@ -64,7 +64,7 @@ internal class RegionalEditorState {
     private var motionId by mutableStateOf<String?>(null)
     private var emitterId by mutableStateOf<String?>(null)
     var brush by mutableStateOf(RegionBrush())
-    var showMask by mutableStateOf(true)
+    var showMask by mutableStateOf(false)
     var showArrow by mutableStateOf(true)
     var eyedrop by mutableStateOf(false)
     var advanced by mutableStateOf(false)
@@ -301,7 +301,6 @@ internal fun RegionalEditor(project: RegionProject, type: RegionType, state: Reg
             TextButton(enabled = allowed && project.layers.size < MAX_REGIONS, onClick = {
                 val next = latest.add(name + " " + (latest.layers.size + 1), type)
                 state.select(next.layers.last())
-                state.showMask = true
                 changed(next)
             }) { Text(stringResource(if (motion) R.string.regional_add_motion else R.string.regional_add_emitter)) }
         }
