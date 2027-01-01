@@ -110,4 +110,6 @@
     <string name="editor_play">Oynat</string>
     <string name="editor_pause">Duraklat</string>
     <string name="editor_pause_pending">Bu derlemede duraklatma bağlı değil</string>
+    <string name="editor_zoom_step">Yakınlaştırmayı değiştir</string>
+    <string name="editor_zoom_value">%1$.1f×</string>
 </resources>

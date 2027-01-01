@@ -234,4 +234,24 @@ class PreviewPolicyTest {
         assertEquals(PreviewScissor(200,200,400,600), partial.scissor(800,800))
     }
 
+    @Test fun zoomVisibleQuadRetainsOriginalSourceCoordinates() {
+        val fit = PreviewPlacement(400,640,.25f,.10f,.5f,.8f)
+        val zoom = PreviewPlacement(400,640,-1.5f,-2f,4f,5f)
+        val q = zoom.visibleQuad()
+        assertEquals(CropRect(0f,0f,1f,1f), q)
+        assertEquals(.375f, (q.x-zoom.left)/zoom.width, .00001f)
+        assertEquals(.4f, (q.y-zoom.top)/zoom.height, .00001f)
+        assertEquals(.625f, (q.x+q.width-zoom.left)/zoom.width, .00001f)
+        assertEquals(.6f, (q.y+q.height-zoom.top)/zoom.height, .00001f)
+        val f = fit.visibleQuad()
+        assertEquals(.25f, f.x, .00001f)
+        assertEquals(.10f, f.y, .00001f)
+        assertEquals(.5f, f.width, .00001f)
+        assertEquals(.8f, f.height, .00001f)
+        val clock = PreviewAnimationClock()
+        clock.setRunning(100L,true)
+        repeat(30) { clock.setRunning(200L+it,true) }
+        assertEquals(900L,clock.time(1000L))
+    }
+
 }

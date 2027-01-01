@@ -119,6 +119,22 @@ internal fun FullPhotoEditor(item: LocalItem, photo: Bitmap?, loading: Boolean,
     val modes: @Composable () -> Unit = {
         Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 4.dp),
             horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
+            if (item.kind == "photo") {
+                // Optional explicit zoom control, shares the existing source-space
+                // camera with the pinch gesture. No separate editor or playback mode.
+                val zoomLabel = stringResource(R.string.editor_zoom_step)
+                TextButton(enabled = !locked, onClick = {
+                    scale = when {
+                        scale < 1.99f -> 2f
+                        scale < 3.99f -> 4f
+                        scale < 7.99f -> 8f
+                        else -> 1f
+                    }
+                    if (scale == 1f) { focalU = .5f; focalV = .5f }
+                }, modifier = Modifier.semantics { contentDescription = zoomLabel }) {
+                    Text(stringResource(R.string.editor_zoom_value, scale))
+                }
+            }
             FilterChip(selected = fit, enabled = !locked, onClick = { cropMode = false },
                 label = { Text(stringResource(R.string.editor_source_fit)) })
             FilterChip(selected = !fit, enabled = !locked, onClick = { cropMode = true },
