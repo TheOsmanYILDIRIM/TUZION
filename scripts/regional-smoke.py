@@ -255,6 +255,8 @@ assert prefs("regional-direct-values")["active_region_snapshot"]==token
 adb("shell","settings","put","system","accelerometer_rotation","0")
 adb("shell","settings","put","system","user_rotation","1")
 time.sleep(3)
+landscape_bounds=wait_node(["Original source framing"],"regional-landscape-source",PACKAGE)
+assert landscape_bounds[3]-landscape_bounds[1]>=360,(landscape_bounds,"Landscape photo height regressed")
 shot("regional-landscape")
 adb("shell","settings","put","system","user_rotation","0")
 time.sleep(2)

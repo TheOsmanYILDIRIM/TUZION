@@ -69,7 +69,7 @@ internal fun FullPhotoEditor(item: LocalItem, photo: Bitmap?, loading: Boolean,
     val fit = !cropMode || painting
     val tools = if (item.kind == "photo") EditorTool.entries.filter { it != EditorTool.LEGACY ||
         item.effects.legacyPresent || tool == EditorTool.LEGACY } else listOf(EditorTool.FRAME, EditorTool.SETTINGS)
-    Column(Modifier.fillMaxSize()) {
+    val header: @Composable () -> Unit = {
         Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp), verticalAlignment = Alignment.CenterVertically) {
             TextButton(onClick = onClose, enabled = !locked) { Text(stringResource(R.string.editor_back)) }
             Column(Modifier.weight(1f)) {
@@ -78,6 +78,8 @@ internal fun FullPhotoEditor(item: LocalItem, photo: Bitmap?, loading: Boolean,
                     style = MaterialTheme.typography.labelSmall)
             }
         }
+    }
+    val modes: @Composable () -> Unit = {
         Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 8.dp),
             horizontalArrangement = Arrangement.spacedBy(6.dp)) {
             if (region) {
@@ -97,6 +99,8 @@ internal fun FullPhotoEditor(item: LocalItem, photo: Bitmap?, loading: Boolean,
                     label = { Text(stringResource(R.string.landscape)) })
             }
         }
+    }
+    val notices: @Composable () -> Unit = {
         if (item.kind == "photo") {
             if (regionError) Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp), verticalAlignment = Alignment.CenterVertically) {
                 Text(stringResource(if (project == null) R.string.region_load_error else R.string.region_save_error),
@@ -109,7 +113,9 @@ internal fun FullPhotoEditor(item: LocalItem, photo: Bitmap?, loading: Boolean,
                 color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.labelSmall,
                 modifier = Modifier.padding(horizontal = 8.dp))
         }
-        BoxWithConstraints(Modifier.weight(1f).fillMaxWidth()) {
+    }
+    val workspace: @Composable (Modifier) -> Unit = { modifier ->
+        BoxWithConstraints(modifier) {
             val sidePanel = maxWidth > maxHeight * 1.5f
             val panelModifier = if (sidePanel) Modifier.widthIn(max = minOf(maxWidth * .42f, 340.dp)).fillMaxHeight()
                 else Modifier.fillMaxWidth().heightIn(max = maxHeight * .43f)
@@ -196,6 +202,8 @@ internal fun FullPhotoEditor(item: LocalItem, photo: Bitmap?, loading: Boolean,
             if (sidePanel) Row(Modifier.fillMaxSize()) { body(Modifier.weight(1f).fillMaxHeight()); panel() }
             else Column(Modifier.fillMaxSize()) { body(Modifier.weight(1f).fillMaxWidth()); panel() }
         }
+    }
+    val toolbar: @Composable () -> Unit = {
         Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 8.dp),
             horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
             tools.forEach { candidate ->
@@ -213,6 +221,30 @@ internal fun FullPhotoEditor(item: LocalItem, photo: Bitmap?, loading: Boolean,
             }
             if (panelOpen && !region) TextButton(onClick = { onCommit(); panelOpen = false }) {
                 Text(stringResource(R.string.editor_tools_close))
+            }
+        }
+    }
+    // On a landscape phone, use otherwise empty horizontal space for controls.
+    // Keep the portrait layout and editing state unchanged.
+    BoxWithConstraints(Modifier.fillMaxSize()) {
+        if (maxWidth > maxHeight * 1.5f && maxWidth >= 500.dp) {
+            Row(Modifier.fillMaxSize()) {
+                Column(Modifier.width(minOf(280.dp, maxWidth * .37f)).fillMaxHeight()
+                    .verticalScroll(rememberScrollState())) {
+                    header()
+                    modes()
+                    notices()
+                    toolbar()
+                }
+                workspace(Modifier.weight(1f).fillMaxHeight())
+            }
+        } else {
+            Column(Modifier.fillMaxSize()) {
+                header()
+                modes()
+                notices()
+                workspace(Modifier.weight(1f).fillMaxWidth())
+                toolbar()
             }
         }
     }
@@ -321,7 +353,10 @@ private fun PhotoWorkspace(photo: Bitmap, item: LocalItem, aspect: Float, fit: B
                         val dims = Size(rect.w, rect.h)
                         drawRect(Color.Black, pos, dims, style = Stroke(3.dp.toPx()))
                         drawRect(color, pos, dims, style = Stroke(1.5.dp.toPx()))
-                        val point = if (start) pos else Offset(rect.x + rect.w, rect.y + rect.h)
+                        val corner = if (start) pos else Offset(rect.x + rect.w, rect.y + rect.h)
+                        val inset = 9.dp.toPx()
+                        val point = Offset(corner.x.coerceIn(inset, maxOf(inset, size.width - inset)),
+                            corner.y.coerceIn(inset, maxOf(inset, size.height - inset)))
                         drawCircle(Color.Black, 9.dp.toPx(), point)
                         drawCircle(color, 7.dp.toPx(), point)
                     }
