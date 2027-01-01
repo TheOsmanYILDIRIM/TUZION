@@ -96,12 +96,14 @@ jobs:
           grep -F 'Status: ok' smoke-output/launch-light.txt
           sleep 3
           adb shell pidof "$package"
+          adb shell dumpsys window > smoke-output/window-light.txt
           adb exec-out screencap -p > smoke-output/library-light.png
           adb shell uiautomator dump /sdcard/tuzion.xml
           adb pull /sdcard/tuzion.xml smoke-output/library-light.xml
           grep -F 'Import photo or video' smoke-output/library-light.xml
           adb shell cmd uimode night yes
           sleep 3
+          adb shell dumpsys window > smoke-output/window-dark.txt
           adb exec-out screencap -p > smoke-output/library-dark.png
           adb shell am start -W -a android.service.wallpaper.CHANGE_LIVE_WALLPAPER --ecn android.service.wallpaper.extra.LIVE_WALLPAPER_COMPONENT "$package/.wallpaper.TuzionWallpaperService" | tee smoke-output/launch-preview.txt
           grep -F 'Status: ok' smoke-output/launch-preview.txt
