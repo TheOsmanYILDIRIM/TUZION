@@ -2,7 +2,7 @@ package io.github.theosmanyildirim.tuzion.graphics
 
 import io.github.theosmanyildirim.tuzion.regional.RegionRenderInput
 
-/** Pure preview policy; no clock, queue, Android object or hidden polling. */
+/** Pure preview policy; injected monotonic time, no Android objects or hidden polling. */
 internal data class PreviewGate(
     val attached: Boolean,
     val visible: Boolean,
@@ -62,4 +62,46 @@ internal fun previewNextDelay(
     if (!presented) return if (missed < 3) 34L else null
     if (!motion) return null
     return (previewFramePeriodMs(fps) - elapsedMs.coerceAtLeast(0)).coerceAtLeast(0)
+}
+
+/** Called at every gate/play transition (not only on a draw), under host lock. */
+internal fun previewClockRunning(visible: Boolean, disposed: Boolean, surfaceReady: Boolean, playing: Boolean): Boolean =
+    visible && !disposed && surfaceReady && playing
+
+/** Nanoseconds elapsed only in open, playing intervals. No timer, no phase reset on edits.
+ * Equal timestamps are valid for paused redraws; renderer accepts nondecreasing time.
+ */
+internal class PreviewAnimationClock {
+    private var accumulated = 0L
+    private var since = 0L
+    private var running = false
+
+    fun setRunning(now: Long, value: Boolean) {
+        if (running == value) return
+        if (running) accumulated += (now - since).coerceAtLeast(0L)
+        since = now
+        running = value
+    }
+
+    fun time(now: Long): Long = accumulated + if (running) (now - since).coerceAtLeast(0L) else 0L
+}
+
+internal fun previewSameSource(oldPhoto: Any, oldId: String?, photo: Any, id: String?): Boolean =
+    oldPhoto === photo && oldId == id
+
+/** Cap dirty edits too, without postponing an already queued callback on each input. */
+internal fun previewDirtyDelay(now: Long, lastStart: Long, fps: Int): Long =
+    if (lastStart < 0L) 0L else (previewFramePeriodMs(fps) - (now - lastStart).coerceAtLeast(0L)).coerceAtLeast(0L)
+
+/** One pending callback; retain earliest deadline under rapid edits. Caller holds host lock.
+ * No request/bitmap allocations in the frame loop. take() precedes reading the latest mailbox.
+ */
+internal class PreviewFrameQueue {
+    private var due = Long.MAX_VALUE
+    fun offer(next: Long): Boolean {
+        if (next >= due) return false
+        due = next
+        return true
+    }
+    fun take() { due = Long.MAX_VALUE }
 }

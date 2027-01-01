@@ -126,4 +126,7 @@
     <string name="region_paint_mode">Paint mask</string>
     <string name="region_playback_mode">Effect playback</string>
     <string name="region_playback_pending">Regional playback is not connected in this build; global effects only.</string>
+    <string name="editor_play">Play</string>
+    <string name="editor_pause">Pause</string>
+    <string name="editor_pause_pending">Pause unavailable in this build</string>
 </resources>

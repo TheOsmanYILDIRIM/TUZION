@@ -125,4 +125,7 @@
     <string name="region_paint_mode">Maske boya</string>
     <string name="region_playback_mode">Efekti oynat</string>
     <string name="region_playback_pending">Bu derlemede bölgesel oynatma bağlı değil; yalnız genel efektler.</string>
+    <string name="editor_play">Oynat</string>
+    <string name="editor_pause">Duraklat</string>
+    <string name="editor_pause_pending">Bu derlemede duraklatma bağlı değil</string>
 </resources>

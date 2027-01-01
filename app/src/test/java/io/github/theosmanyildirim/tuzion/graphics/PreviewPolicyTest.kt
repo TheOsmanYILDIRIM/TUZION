@@ -97,6 +97,66 @@ class PreviewPolicyTest {
         assertFalse(previewAccepts(7, 7, true, true))
     }
 
+    @Test fun clockPauseEditResumeAndHiddenNoCatchup() {
+        val clock = PreviewAnimationClock()
+        fun gate(now: Long, visible: Boolean = true, playing: Boolean = true, surface: Boolean = true,
+                 disposed: Boolean = false) =
+            clock.setRunning(now, previewClockRunning(visible, disposed, surface, playing))
+        gate(100, visible = false)
+        assertEquals(0L, clock.time(1000))
+        gate(1000)
+        assertEquals(200L, clock.time(1200))
+        gate(1250, playing = false)
+        assertEquals(250L, clock.time(1300))
+        // Paused color, crop and mask edits all draw at exactly the same phase.
+        repeat(100) { i ->
+            gate(1400L + i, playing = false)
+            assertEquals(250L, clock.time(1400L + i))
+        }
+        gate(5000)
+        assertEquals(250L, clock.time(5000))
+        assertEquals(350L, clock.time(5100))
+        gate(5200, visible = false)
+        assertEquals(450L, clock.time(9000))
+        gate(9000, surface = false)
+        assertEquals(450L, clock.time(10000))
+        gate(10000)
+        assertEquals(450L, clock.time(10000))
+        assertEquals(550L, clock.time(10100))
+        gate(10100, disposed = true)
+        assertEquals(550L, clock.time(50000))
+    }
+
+    @Test fun rapidEditsRetainEarliestCallbackAndPaceDirtyFrames() {
+        val queue = PreviewFrameQueue()
+        assertEquals(0L, previewDirtyDelay(100, -1, 30))
+        assertEquals(24L, previewDirtyDelay(110, 100, 30))
+        assertEquals(57L, previewDirtyDelay(110, 100, 15))
+        assertEquals(7L, previewDirtyDelay(110, 100, 60))
+        assertTrue(queue.offer(134))
+        repeat(200) { assertFalse(queue.offer(134L + it)) }
+        assertTrue(queue.offer(120)) // urgent surface/gate event advances deadline
+        assertFalse(queue.offer(120))
+        queue.take()
+        assertTrue(queue.offer(134)) // final edit always has a slot
+        queue.take()
+        assertTrue(queue.offer(200))
+        assertNull(previewNextDelay(true, false, true, 0, 60, 0))
+    }
+
+    @Test fun sourceIdentityAndEditEpochRemainSeparate() {
+        val photo = Any()
+        assertTrue(previewSameSource(photo, "a", photo, "a"))
+        assertFalse(previewSameSource(photo, "a", photo, "b"))
+        assertFalse(previewSameSource(photo, "a", Any(), "a"))
+        // Same-source slider serial can advance while the epoch stays stable.
+        assertTrue(previewAccepts(8, 8, true, false))
+        // Source/generation/visibility/play transition invalidates old in-flight work.
+        assertFalse(previewAccepts(8, 9, true, false))
+        assertFalse(previewAccepts(8, 8, false, false))
+        assertFalse(previewAccepts(8, 8, true, true))
+    }
+
     @Test fun oldReversedAnchorsAndFixedLeft() {
         val source = PhotoScene(crop = PhotoCrop(.8f, .2f, .7f, .9f))
         val normalized = previewScene(source)

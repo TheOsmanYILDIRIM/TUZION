@@ -139,3 +139,23 @@ internal fun packedMotionMask(width: Int, height: Int, pixels: IntArray): IntArr
         0xff000000.toInt() or (red shl 16) or (green shl 8)
     }
 }
+
+/** Ordered renderer stack: one effect per stable ID. The persisted model supports eight. */
+const val MAX_REGIONAL_LAYERS = 8
+
+data class RegionalLayerScene(
+    val id: String,
+    val motion: RegionalMotion? = null,
+    val emitter: RegionalEmitter? = null,
+) {
+    init {
+        require(id.length in 1..64 && id.all { it in 'a'..'z' || it in 'A'..'Z' ||
+            it in '0'..'9' || it == '_' || it == '-' }) { "Invalid regional layer ID" }
+        require((motion == null) != (emitter == null)) { "Exactly one regional effect required" }
+    }
+    val enabled: Boolean get() = motion?.enabled ?: (emitter?.enabled == true)
+}
+internal fun validateRegionalLayers(layers: List<RegionalLayerScene>) {
+    require(layers.size <= MAX_REGIONAL_LAYERS) { "Too many regional layers" }
+    require(layers.map { it.id }.distinct().size == layers.size) { "Duplicate regional layer ID" }
+}
