@@ -62,6 +62,10 @@ class PhotoRenderer(private val assets: AssetManager) : AutoCloseable {
     private var display: EGLDisplay = EGL14.EGL_NO_DISPLAY
     private var context: EGLContext = EGL14.EGL_NO_CONTEXT
     private var window: EGLSurface = EGL14.EGL_NO_SURFACE
+    // Borrowed from the host for the lifetime of this attachment; never release it here.
+    private var nativeWindow: Surface? = null
+    private var windowConfig: EGLConfig? = null
+    private var resizeRebindPending = false
     private var width = 0
     private var height = 0
     private var scene = PhotoScene()
@@ -137,6 +141,8 @@ class PhotoRenderer(private val assets: AssetManager) : AutoCloseable {
                 throw eglFailure("eglChooseConfig ES3 RGBA8")
             }
             val config = configs[0] ?: throw RendererFailure("No EGL config")
+            nativeWindow = surface
+            windowConfig = config
             if (!EGL14.eglBindAPI(EGL14.EGL_OPENGL_ES_API)) throw eglFailure("eglBindAPI")
             context = EGL14.eglCreateContext(display, config, EGL14.EGL_NO_CONTEXT,
                 intArrayOf(EGL14.EGL_CONTEXT_CLIENT_VERSION, 3, EGL14.EGL_NONE), 0)
@@ -176,6 +182,7 @@ class PhotoRenderer(private val assets: AssetManager) : AutoCloseable {
     fun resize(generation: Long, width: Int, height: Int): Boolean {
         if (!active(generation)) return false
         require(width > 0 && height > 0)
+        if (this.width != width || this.height != height) resizeRebindPending = true
         this.width = width
         this.height = height
         cachedCrop = null
@@ -422,10 +429,24 @@ class PhotoRenderer(private val assets: AssetManager) : AutoCloseable {
         check(scene.windAmplitude == 0f || maskTexture != 0) { "Enabled wind requires a mask" }
         return gpu {
             makeCurrent()
-            // Native window size can lag onSurfaceChanged; never draw into the wrong crop.
-            if (surfaceDimension(EGL14.EGL_WIDTH) != width || surfaceDimension(EGL14.EGL_HEIGHT) != height) {
+            // Some TextureView EGL implementations keep the dequeued back buffer's old
+            // dimensions until the window is rebound. Never publish a wrong-size crop.
+            // Rebind at most once per requested resize, keeping the same EGL context,
+            // textures, shaders, mask revisions, animation time and TextureView.
+            var actualWidth = surfaceDimension(EGL14.EGL_WIDTH)
+            var actualHeight = surfaceDimension(EGL14.EGL_HEIGHT)
+            if ((actualWidth != width || actualHeight != height) && resizeRebindPending) {
+                resizeRebindPending = false
+                android.util.Log.i("TuzionRenderer", "Rebind resized EGL window ${actualWidth}x${actualHeight} -> ${width}x${height}")
+                rebindWindow()
+                actualWidth = surfaceDimension(EGL14.EGL_WIDTH)
+                actualHeight = surfaceDimension(EGL14.EGL_HEIGHT)
+            }
+            if (actualWidth != width || actualHeight != height) {
+                android.util.Log.w("TuzionRenderer", "Waiting for EGL size ${actualWidth}x${actualHeight}, expected ${width}x${height}")
                 return@gpu false
             }
+            resizeRebindPending = false
             GL.glViewport(0, 0, width, height)
             GL.glBindVertexArray(vao)
             GL.glDisable(GL.GL_BLEND)
@@ -624,6 +645,18 @@ class PhotoRenderer(private val assets: AssetManager) : AutoCloseable {
         if (!EGL14.eglMakeCurrent(display, window, window, context)) throw eglFailure("eglMakeCurrent")
     }
 
+    private fun rebindWindow() {
+        val target = checkNotNull(nativeWindow)
+        val config = checkNotNull(windowConfig)
+        if (!EGL14.eglMakeCurrent(display, EGL14.EGL_NO_SURFACE, EGL14.EGL_NO_SURFACE, EGL14.EGL_NO_CONTEXT))
+            throw eglFailure("unbind resized window")
+        if (!EGL14.eglDestroySurface(display, window)) throw eglFailure("destroy resized window")
+        window = EGL14.EGL_NO_SURFACE
+        window = EGL14.eglCreateWindowSurface(display, config, target, intArrayOf(EGL14.EGL_NONE), 0)
+        if (window == EGL14.EGL_NO_SURFACE) throw eglFailure("create resized window")
+        makeCurrent()
+    }
+
     private fun surfaceDimension(attribute: Int): Int {
         if (!EGL14.eglQuerySurface(display, window, attribute, query, 0)) throw eglFailure("eglQuerySurface")
         return query[0]
@@ -728,6 +761,9 @@ class PhotoRenderer(private val assets: AssetManager) : AutoCloseable {
         display = EGL14.EGL_NO_DISPLAY
         context = EGL14.EGL_NO_CONTEXT
         window = EGL14.EGL_NO_SURFACE
+        nativeWindow = null
+        windowConfig = null
+        resizeRebindPending = false
         vao = 0
         dustVao = 0
         dustVbo = 0

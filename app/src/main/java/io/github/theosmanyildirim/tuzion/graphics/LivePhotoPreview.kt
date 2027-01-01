@@ -601,10 +601,13 @@ private class PreviewWorker(context: Context, private val callback: (LivePhotoPr
                 if (delay != null) scheduleLocked(delay)
             }
         } catch (e: RuntimeException) {
+            android.util.Log.w("TuzionPreview", "Preview render failed", e)
             fail(snapshot)
         } catch (e: java.io.IOException) {
+            android.util.Log.w("TuzionPreview", "Preview asset failed", e)
             fail(snapshot)
         } catch (e: OutOfMemoryError) {
+            android.util.Log.w("TuzionPreview", "Preview memory exhausted", e)
             fail(snapshot)
         }
     }
