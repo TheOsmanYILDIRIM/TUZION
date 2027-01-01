@@ -59,6 +59,9 @@ class TuzionWallpaperService : WallpaperService() {
         private var height = 0
         private var offset: Float? = null
         private var selection: Selection? = null
+        // Engine detach can be delivered after the service context has been cleaned up.
+        // Own the receiver registration explicitly with the process context.
+        private val receiverContext = applicationContext
         private var receiverRegistered = false
         private var dirty = true
         private var pending: Future<*>? = null
@@ -97,10 +100,10 @@ class TuzionWallpaperService : WallpaperService() {
                 addAction(Intent.ACTION_SCREEN_OFF)
             }
             if (Build.VERSION.SDK_INT >= 33) {
-                registerReceiver(screenReceiver, filter, Context.RECEIVER_NOT_EXPORTED)
+                receiverContext.registerReceiver(screenReceiver, filter, Context.RECEIVER_NOT_EXPORTED)
             } else {
                 @Suppress("UnspecifiedRegisterReceiverFlag")
-                registerReceiver(screenReceiver, filter)
+                receiverContext.registerReceiver(screenReceiver, filter)
             }
             receiverRegistered = true
         }
@@ -426,12 +429,19 @@ class TuzionWallpaperService : WallpaperService() {
         }
 
         override fun onDestroy() {
+            if (gate.destroyed) return
             gate.destroy()
             suspendRendering()
             if (::store.isInitialized) store.preferences.unregisterOnSharedPreferenceChangeListener(preferencesListener)
             if (receiverRegistered) {
-                unregisterReceiver(screenReceiver)
                 receiverRegistered = false
+                try {
+                    receiverContext.unregisterReceiver(screenReceiver)
+                } catch (failure: IllegalArgumentException) {
+                    // Framework cleanup may already have detached the receiver.
+                    // Continue releasing all other engine resources, and preserve diagnostics.
+                    Log.w("TuzionWallpaper", "Screen receiver already detached", failure)
+                }
             }
             decoder.shutdownNow()
             bitmap = null
