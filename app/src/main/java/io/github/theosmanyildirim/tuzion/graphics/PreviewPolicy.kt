@@ -57,7 +57,18 @@ internal class PreviewRegionalCache {
         return next.revisions.filter { (id, revision) -> previous.revisions[id] == revision }.keys
     }
     fun markLayerMasks(next: RegionRenderInput.LayerMaskKey) { layerKey = next }
-    fun markLayerScene(next: List<RegionalLayerScene>) { layerScene = next }
+    fun markLayerScene(next: List<RegionalLayerScene>) {
+        layerScene = next
+        // submitRegionalLayers deletes removed/type-changed GPU masks immediately,
+        // even if a subsequent epoch change cancels bitmap upload. Never retain
+        // a mask that was deleted by an interrupted scene transition.
+        val types = next.associate { it.id to (it.motion != null) }
+        layerKey = layerKey?.let { previous ->
+            previous.copy(revisions = previous.revisions.filter { (id, revision) ->
+                types[id] == revision.motion
+            })
+        }
+    }
     fun invalidate() { key = null; scene = null; layerKey = null; layerScene = null }
 }
 

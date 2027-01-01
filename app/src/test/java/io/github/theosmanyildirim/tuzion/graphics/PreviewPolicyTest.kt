@@ -201,4 +201,28 @@ class PreviewPolicyTest {
         assertFalse(previewProducerNeedsReset(8, 8, true, false))
     }
 
+    @Test fun interruptedSceneRemovalCannotRetainDeletedGpuMask() {
+        val mask = RegionMask.fromWeights(2, 2, byteArrayOf(-1, -1, 0, 0))
+        val layer = io.github.theosmanyildirim.tuzion.regional.RegionRenderLayer(
+            RegionalLayerScene("a", motion = RegionalMotion(amplitude = .01f)), mask)
+        val other = layer.copy(scene = RegionalLayerScene("b", motion = RegionalMotion(amplitude = .01f)))
+        val input = RegionRenderInput("source", layers = listOf(layer, other))
+        val cache = PreviewRegionalCache()
+        cache.markLayerScene(input.layerScenes)
+        cache.markLayerMasks(input.layerMaskKey)
+        cache.markLayerScene(listOf(other.scene)) // scene committed, upload interrupted
+        cache.markLayerScene(input.layerScenes) // same ID/revision comes back
+        assertTrue(cache.needsLayerMasks(input.layerMaskKey))
+        assertEquals(setOf("b"), cache.retainedLayers(input.layerMaskKey))
+        cache.markLayerMasks(input.layerMaskKey)
+        val soft = input.copy(layers = listOf(layer.copy(edgeSoftness = .02f), other))
+        assertTrue(cache.needsLayerMasks(soft.layerMaskKey))
+        assertEquals(setOf("b"), cache.retainedLayers(soft.layerMaskKey))
+        cache.markLayerScene(listOf(RegionalLayerScene("a",
+            emitter = RegionalEmitter(count = 20)), other.scene))
+        cache.markLayerScene(input.layerScenes)
+        assertTrue(cache.needsLayerMasks(input.layerMaskKey))
+        assertEquals(setOf("b"), cache.retainedLayers(input.layerMaskKey))
+    }
+
 }
