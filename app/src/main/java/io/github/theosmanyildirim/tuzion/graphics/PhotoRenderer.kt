@@ -62,6 +62,10 @@ class PhotoRenderer(private val assets: AssetManager) : AutoCloseable {
     private var display: EGLDisplay = EGL14.EGL_NO_DISPLAY
     private var context: EGLContext = EGL14.EGL_NO_CONTEXT
     private var window: EGLSurface = EGL14.EGL_NO_SURFACE
+    // Borrowed from the host for the lifetime of this attachment; never release it here.
+    private var nativeWindow: Surface? = null
+    private var windowConfig: EGLConfig? = null
+    private var resizeRebindPending = false
     private var width = 0
     private var height = 0
     private var scene = PhotoScene()
@@ -71,9 +75,22 @@ class PhotoRenderer(private val assets: AssetManager) : AutoCloseable {
     private var motionMaskNonempty = false
     private var emitterWeights: EmitterWeights? = null
     private var regionalRevision = -1L
-    private var regionalVao = 0
-    private var regionalVbo = 0
-    private var regionalUploadedSeed: Int? = null
+    private val legacyGeometry = EmitterGeometry()
+    private class EmitterGeometry(var vao: Int = 0, var vbo: Int = 0, var seed: Int? = null)
+    private class LayerMask(val motion: Boolean, val texture: Int = 0,
+                            val weights: EmitterWeights? = null) {
+        val geometry = EmitterGeometry()
+    }
+    private data class MotionDraw(val motion: RegionalMotion, val texture: Int)
+    private data class EmitterDraw(val emitter: RegionalEmitter, val mask: LayerMask)
+    private var stackMode = false
+    private var stack = emptyList<RegionalLayerScene>()
+    private val stackMasks = LinkedHashMap<String, LayerMask>()
+    private var stackRevision = -1L
+    private var motions = emptyList<MotionDraw>()
+    private var emitters = emptyList<EmitterDraw>()
+    private val layerWind = FloatArray(MAX_REGIONAL_LAYERS * 4)
+    private val layerSamplerNames = List(MAX_REGIONAL_LAYERS) { "uLayerMask$it" }
     private var cachedCrop: CropRect? = null
     private var photoProgram: Program? = null
     private var dustProgram: Program? = null
@@ -124,6 +141,8 @@ class PhotoRenderer(private val assets: AssetManager) : AutoCloseable {
                 throw eglFailure("eglChooseConfig ES3 RGBA8")
             }
             val config = configs[0] ?: throw RendererFailure("No EGL config")
+            nativeWindow = surface
+            windowConfig = config
             if (!EGL14.eglBindAPI(EGL14.EGL_OPENGL_ES_API)) throw eglFailure("eglBindAPI")
             context = EGL14.eglCreateContext(display, config, EGL14.EGL_NO_CONTEXT,
                 intArrayOf(EGL14.EGL_CONTEXT_CLIENT_VERSION, 3, EGL14.EGL_NONE), 0)
@@ -134,12 +153,16 @@ class PhotoRenderer(private val assets: AssetManager) : AutoCloseable {
             GL.glGetIntegerv(GL.GL_MAX_TEXTURE_SIZE, query, 0)
             maxTextureSize = minOf(query[0], 4096)
             if (maxTextureSize <= 0) throw RendererFailure("No supported texture size")
+            GL.glGetIntegerv(GL.GL_MAX_TEXTURE_IMAGE_UNITS, query, 0)
+            if (query[0] < 3 + MAX_REGIONAL_LAYERS)
+                throw RendererFailure("Regional stack needs 11 fragment texture units; device exposes ${query[0]}")
             GL.glGenVertexArrays(1, query, 0)
             vao = query[0]
             if (vao == 0) throw RendererFailure("No vertex array")
             GL.glBindVertexArray(vao)
             photoProgram = program("photo", listOf("uPhoto", "uMask", "uCrop", "uTexel", "uWind",
-                "uPhase", "uExposure", "uSaturation", "uVignette", "uGrade", "uRegionalMask", "uRegionalWind"))
+                "uPhase", "uExposure", "uSaturation", "uVignette", "uGrade", "uRegionalMask", "uRegionalWind",
+                "uLayerWind[0]", "uLayerCount") + layerSamplerNames)
             dustProgram = program("dust", listOf("uPhase", "uViewport", "uRadius", "uOpacity"))
             regionalProgram = program("regional_dust", listOf("uPhase", "uCrop", "uViewport", "uMotion", "uRadius", "uColor"))
             GL.glDisable(GL.GL_DEPTH_TEST)
@@ -159,6 +182,7 @@ class PhotoRenderer(private val assets: AssetManager) : AutoCloseable {
     fun resize(generation: Long, width: Int, height: Int): Boolean {
         if (!active(generation)) return false
         require(width > 0 && height > 0)
+        if (this.width != width || this.height != height) resizeRebindPending = true
         this.width = width
         this.height = height
         cachedCrop = null
@@ -175,13 +199,19 @@ class PhotoRenderer(private val assets: AssetManager) : AutoCloseable {
     /** Parameters may be staged before masks; absent/blank masks never enable an effect. */
     fun submitRegional(generation: Long, snapshot: RegionalScene): Boolean {
         if (!active(generation)) return false
+        if (stackMode) {
+            gpu { makeCurrent(); clearStackMasks() }
+            stack = emptyList()
+            stackMode = false
+        }
         regional = snapshot
         return true
     }
 
     /** Owner-thread gates reflect uploaded nonempty masks, not just configured parameters. */
     fun regionalAnimationActive(generation: Long): Boolean =
-        active(generation) && regional.animationActive(motionMaskNonempty, emitterWeights?.total?.let { it > 0 } == true)
+        active(generation) && if (stackMode) motions.isNotEmpty() || emitters.isNotEmpty()
+        else regional.animationActive(motionMaskNonempty, emitterWeights?.total?.let { it > 0 } == true)
 
     fun regionalEffectsIdentity(generation: Long): Boolean =
         !regionalAnimationActive(generation)
@@ -194,21 +224,10 @@ class PhotoRenderer(private val assets: AssetManager) : AutoCloseable {
      * Emitter weights are prepared once here; no retained Bitmap references.
      */
     fun uploadRegionalMasks(generation: Long, revision: Long, motionMask: Bitmap?, emitterMask: Bitmap?): Boolean {
-        if (!active(generation) || photoTexture == 0) return false
+        if (!active(generation) || photoTexture == 0 || stackMode) return false
         require(revision >= 0)
         if (revision < regionalRevision) return false
         if (revision == regionalRevision) return true
-        fun readMask(bitmap: Bitmap): IntArray {
-            validateBitmap(bitmap)
-            require(bitmap.width <= 1024 && bitmap.height <= 1024)
-            val expectedH = bitmap.width.toDouble() * photoHeight / photoWidth
-            val expectedW = bitmap.height.toDouble() * photoWidth / photoHeight
-            require(kotlin.math.abs(expectedH - bitmap.height) <= 1.0 ||
-                kotlin.math.abs(expectedW - bitmap.width) <= 1.0) { "Regional mask aspect differs from source" }
-            return IntArray(bitmap.width * bitmap.height).also {
-                bitmap.getPixels(it, 0, bitmap.width, 0, 0, bitmap.width, bitmap.height)
-            }
-        }
         val motionPixels = motionMask?.let { readMask(it) }
         val packedMotion = if (motionMask != null && motionPixels != null &&
             motionPixels.any { pixel -> ((pixel ushr 16) and 255) != 0 })
@@ -228,10 +247,128 @@ class PhotoRenderer(private val assets: AssetManager) : AutoCloseable {
             regionalMaskTexture = nextMotion
             motionMaskNonempty = motionNonempty
             emitterWeights = weights?.takeIf { it.total > 0 }
-            regionalUploadedSeed = null
+            legacyGeometry.seed = null
             regionalRevision = revision
             true
         }
+    }
+
+    private fun readMask(bitmap: Bitmap): IntArray {
+        validateBitmap(bitmap)
+        require(bitmap.width <= 1024 && bitmap.height <= 1024)
+        val expectedH = bitmap.width.toDouble() * photoHeight / photoWidth
+        val expectedW = bitmap.height.toDouble() * photoWidth / photoHeight
+        require(kotlin.math.abs(expectedH - bitmap.height) <= 1.0 ||
+            kotlin.math.abs(expectedW - bitmap.width) <= 1.0) { "Regional mask aspect differs from source" }
+        return IntArray(bitmap.width * bitmap.height).also {
+            bitmap.getPixels(it, 0, bitmap.width, 0, 0, bitmap.width, bitmap.height)
+        }
+    }
+
+    /** Submit ordered parameters before uploading masks. Missing masks are identity.
+     * Deletion and type changes discard old GPU resources; order/parameter changes retain them.
+     */
+    fun submitRegionalLayers(generation: Long, layers: List<RegionalLayerScene>): Boolean {
+        if (!active(generation)) return false
+        validateRegionalLayers(layers)
+        if (stackMode && stack == layers) return true
+        return gpu {
+            makeCurrent()
+            if (!stackMode) {
+                clearRegionalMasks()
+                regional = RegionalScene()
+                stackMode = true
+            }
+            val types = layers.associate { it.id to (it.motion != null) }
+            val iterator = stackMasks.entries.iterator()
+            while (iterator.hasNext()) {
+                val entry = iterator.next()
+                if (types[entry.key] != entry.value.motion) {
+                    releaseLayerMask(entry.value)
+                    iterator.remove()
+                }
+            }
+            stack = layers.toList()
+            rebuildStackDraws()
+            true
+        }
+    }
+
+    /** Full replacement. Missing entries clear; bitmap ownership stays with the caller. */
+    fun uploadRegionalLayerMasks(generation: Long, revision: Long, masks: Map<String, Bitmap>): Boolean =
+        uploadRegionalLayerMasks(generation, revision, masks, emptySet())
+
+    /** Incremental replacement: retain only explicitly named unchanged IDs; other omissions clear.
+     * Host must invalidate retained IDs after source/legacy-mask upload or type change.
+     */
+    fun uploadRegionalLayerMasks(generation: Long, revision: Long, masks: Map<String, Bitmap>,
+                                 retain: Set<String>): Boolean {
+        if (!active(generation) || photoTexture == 0 || !stackMode) return false
+        require(revision >= 0)
+        if (revision < stackRevision) return false
+        if (revision == stackRevision) return true
+        val types = stack.associate { it.id to (it.motion != null) }
+        require(masks.keys.all { it in types } && retain.all { it in stackMasks && it in types } &&
+            masks.keys.none { it in retain }) { "Unknown or overlapping regional mask ID" }
+        return gpu {
+            makeCurrent()
+            // Release replaced resources first; even a full update stays within the eight-layer budget.
+            val iterator = stackMasks.entries.iterator()
+            while (iterator.hasNext()) {
+                val entry = iterator.next()
+                if (entry.key !in retain) {
+                    releaseLayerMask(entry.value)
+                    iterator.remove()
+                }
+            }
+            for ((id, bitmap) in masks) {
+                val pixels = readMask(bitmap)
+                val motion = types.getValue(id)
+                val mask = if (motion) {
+                    val packed = packedMotionMask(bitmap.width, bitmap.height, pixels)
+                    val tex = if (packed.any { ((it ushr 8) and 255) != 0 }) {
+                        val derived = Bitmap.createBitmap(packed, bitmap.width, bitmap.height, Bitmap.Config.ARGB_8888)
+                        try { derived.setHasAlpha(false); texture(derived) }
+                        finally { derived.recycle() }
+                    } else 0
+                    LayerMask(true, texture = tex)
+                } else LayerMask(false, weights = EmitterWeights(bitmap.width, bitmap.height, pixels)
+                    .takeIf { it.total > 0 })
+                stackMasks[id] = mask
+            }
+            stackRevision = revision
+            rebuildStackDraws()
+            true
+        }
+    }
+
+    private fun rebuildStackDraws() {
+        motions = stack.mapNotNull { layer ->
+            val motion = layer.motion
+            val mask = stackMasks[layer.id]
+            if (motion != null && motion.enabled && mask != null && mask.texture != 0)
+                MotionDraw(motion, mask.texture) else null
+        }
+        emitters = stack.mapNotNull { layer ->
+            val emitter = layer.emitter
+            val mask = stackMasks[layer.id]
+            if (emitter != null && emitter.enabled && mask != null && mask.weights != null)
+                EmitterDraw(emitter, mask) else null
+        }
+    }
+
+    private fun releaseLayerMask(mask: LayerMask) {
+        deleteTexture(mask.texture)
+        if (mask.geometry.vao != 0) GL.glDeleteVertexArrays(1, intArrayOf(mask.geometry.vao), 0)
+        if (mask.geometry.vbo != 0) GL.glDeleteBuffers(1, intArrayOf(mask.geometry.vbo), 0)
+    }
+
+    private fun clearStackMasks() {
+        for (mask in stackMasks.values) releaseLayerMask(mask)
+        stackMasks.clear()
+        stackRevision = -1L
+        motions = emptyList()
+        emitters = emptyList()
     }
 
     /** Clear source-specific masks before using a different upload revision. */
@@ -240,7 +377,7 @@ class PhotoRenderer(private val assets: AssetManager) : AutoCloseable {
         regionalMaskTexture = 0
         motionMaskNonempty = false
         emitterWeights = null
-        regionalUploadedSeed = null
+        legacyGeometry.seed = null
         regionalRevision = -1L
     }
 
@@ -279,6 +416,7 @@ class PhotoRenderer(private val assets: AssetManager) : AutoCloseable {
             photoHeight = photo.height
             uploadRevision = revision
             clearRegionalMasks()
+            clearStackMasks()
             cachedCrop = null
             true
         }
@@ -291,10 +429,24 @@ class PhotoRenderer(private val assets: AssetManager) : AutoCloseable {
         check(scene.windAmplitude == 0f || maskTexture != 0) { "Enabled wind requires a mask" }
         return gpu {
             makeCurrent()
-            // Native window size can lag onSurfaceChanged; never draw into the wrong crop.
-            if (surfaceDimension(EGL14.EGL_WIDTH) != width || surfaceDimension(EGL14.EGL_HEIGHT) != height) {
+            // Some TextureView EGL implementations keep the dequeued back buffer's old
+            // dimensions until the window is rebound. Never publish a wrong-size crop.
+            // Rebind at most once per requested resize, keeping the same EGL context,
+            // textures, shaders, mask revisions, animation time and TextureView.
+            var actualWidth = surfaceDimension(EGL14.EGL_WIDTH)
+            var actualHeight = surfaceDimension(EGL14.EGL_HEIGHT)
+            if ((actualWidth != width || actualHeight != height) && resizeRebindPending) {
+                resizeRebindPending = false
+                android.util.Log.i("TuzionRenderer", "Rebind resized EGL window ${actualWidth}x${actualHeight} -> ${width}x${height}")
+                rebindWindow()
+                actualWidth = surfaceDimension(EGL14.EGL_WIDTH)
+                actualHeight = surfaceDimension(EGL14.EGL_HEIGHT)
+            }
+            if (actualWidth != width || actualHeight != height) {
+                android.util.Log.w("TuzionRenderer", "Waiting for EGL size ${actualWidth}x${actualHeight}, expected ${width}x${height}")
                 return@gpu false
             }
+            resizeRebindPending = false
             GL.glViewport(0, 0, width, height)
             GL.glBindVertexArray(vao)
             GL.glDisable(GL.GL_BLEND)
@@ -323,6 +475,21 @@ class PhotoRenderer(private val assets: AssetManager) : AutoCloseable {
                 GL.glUniform4f(p["uRegionalWind"], motion.directionX, motion.directionY, motion.amplitude,
                     loopPhase(monotonicNanos, motion.periodNanos))
             } else GL.glUniform4f(p["uRegionalWind"], 0f, 0f, 0f, 0f)
+            GL.glUniform1i(p["uLayerCount"], motions.size)
+            for (i in 0 until MAX_REGIONAL_LAYERS) {
+                GL.glActiveTexture(GL.GL_TEXTURE3 + i)
+                val draw = if (i < motions.size) motions[i] else null
+                GL.glBindTexture(GL.GL_TEXTURE_2D, draw?.texture ?: photoTexture)
+                GL.glUniform1i(p[layerSamplerNames[i]], 3 + i)
+                if (draw != null) {
+                    val m = draw.motion
+                    layerWind[i * 4] = m.directionX
+                    layerWind[i * 4 + 1] = m.directionY
+                    layerWind[i * 4 + 2] = m.amplitude
+                    layerWind[i * 4 + 3] = loopPhase(monotonicNanos, m.periodNanos)
+                }
+            }
+            if (motions.isNotEmpty()) GL.glUniform4fv(p["uLayerWind[0]"], motions.size, layerWind, 0)
             GL.glDrawArrays(GL.GL_TRIANGLE_STRIP, 0, 4)
             if (scene.dustActive) {
                 val d = checkNotNull(dustProgram)
@@ -341,24 +508,11 @@ class PhotoRenderer(private val assets: AssetManager) : AutoCloseable {
             }
             val emitter = regional.emitter
             val weights = emitterWeights
-            if (emitter != null && weights != null && regional.emitterActive(weights.total > 0)) {
-                val d = checkNotNull(regionalProgram)
-                GL.glUseProgram(d.handle)
-                prepareRegionalGeometry(weights, emitter.seed)
-                GL.glBindVertexArray(regionalVao)
-                GL.glUniform1f(d["uPhase"], loopPhase(monotonicNanos, emitter.periodNanos))
-                GL.glUniform4f(d["uCrop"], crop.x, crop.y, crop.width, crop.height)
-                GL.glUniform2f(d["uViewport"], width.toFloat(), height.toFloat())
-                GL.glUniform4f(d["uMotion"], emitter.directionX, emitter.directionY, emitter.speed, emitter.lifetimeSeconds)
-                GL.glUniform1f(d["uRadius"], emitter.radius)
-                val argb = emitter.colorArgb
-                GL.glUniform4f(d["uColor"], ((argb ushr 16) and 255) / 255f,
-                    ((argb ushr 8) and 255) / 255f, (argb and 255) / 255f,
-                    (argb ushr 24) / 255f * emitter.opacity)
-                GL.glEnable(GL.GL_BLEND)
-                GL.glBlendFunc(GL.GL_ONE, GL.GL_ONE_MINUS_SRC_ALPHA)
-                GL.glDrawArrays(GL.GL_TRIANGLES, 0, emitter.count * 6)
-                GL.glDisable(GL.GL_BLEND)
+            if (emitter != null && weights != null && regional.emitterActive(weights.total > 0))
+                drawRegionalEmitter(emitter, weights, legacyGeometry, crop, monotonicNanos)
+            for (i in emitters.indices) {
+                val draw = emitters[i]
+                drawRegionalEmitter(draw.emitter, checkNotNull(draw.mask.weights), draw.mask.geometry, crop, monotonicNanos)
             }
             checkGl("draw")
             if (!EGL14.eglSwapBuffers(display, window)) throw eglFailure("eglSwapBuffers")
@@ -418,15 +572,36 @@ class PhotoRenderer(private val assets: AssetManager) : AutoCloseable {
         uploadedDustSeed = seed
     }
 
+    private fun drawRegionalEmitter(emitter: RegionalEmitter, weights: EmitterWeights,
+                                    geometry: EmitterGeometry, crop: CropRect, monotonicNanos: Long) {
+        val d = checkNotNull(regionalProgram)
+        GL.glUseProgram(d.handle)
+        prepareRegionalGeometry(weights, emitter.seed, geometry)
+        GL.glBindVertexArray(geometry.vao)
+        GL.glUniform1f(d["uPhase"], loopPhase(monotonicNanos, emitter.periodNanos))
+        GL.glUniform4f(d["uCrop"], crop.x, crop.y, crop.width, crop.height)
+        GL.glUniform2f(d["uViewport"], width.toFloat(), height.toFloat())
+        GL.glUniform4f(d["uMotion"], emitter.directionX, emitter.directionY, emitter.speed, emitter.lifetimeSeconds)
+        GL.glUniform1f(d["uRadius"], emitter.radius)
+        val argb = emitter.colorArgb
+        GL.glUniform4f(d["uColor"], ((argb ushr 16) and 255) / 255f,
+            ((argb ushr 8) and 255) / 255f, (argb and 255) / 255f,
+            (argb ushr 24) / 255f * emitter.opacity)
+        GL.glEnable(GL.GL_BLEND)
+        GL.glBlendFunc(GL.GL_ONE, GL.GL_ONE_MINUS_SRC_ALPHA)
+        GL.glDrawArrays(GL.GL_TRIANGLES, 0, emitter.count * 6)
+        GL.glDisable(GL.GL_BLEND)
+    }
+
     /** Static 48 KiB vertex buffer rebuilt only for a new mask revision/seed/context. */
-    private fun prepareRegionalGeometry(weights: EmitterWeights, seed: Int) {
-        if (regionalUploadedSeed == seed) return
-        if (regionalVao == 0) {
+    private fun prepareRegionalGeometry(weights: EmitterWeights, seed: Int, geometry: EmitterGeometry) {
+        if (geometry.seed == seed) return
+        if (geometry.vao == 0) {
             GL.glGenVertexArrays(1, query, 0)
-            regionalVao = query[0]
+            geometry.vao = query[0]
             GL.glGenBuffers(1, query, 0)
-            regionalVbo = query[0]
-            if (regionalVao == 0 || regionalVbo == 0) throw RendererFailure("Regional emitter buffer allocation failed")
+            geometry.vbo = query[0]
+            if (geometry.vao == 0 || geometry.vbo == 0) throw RendererFailure("Regional emitter buffer allocation failed")
         }
         val bytes = ByteBuffer.allocateDirect(256 * 6 * 8 * 4).order(ByteOrder.nativeOrder())
         val vertices = bytes.asFloatBuffer()
@@ -444,8 +619,8 @@ class PhotoRenderer(private val assets: AssetManager) : AutoCloseable {
             }
         }
         vertices.flip()
-        GL.glBindVertexArray(regionalVao)
-        GL.glBindBuffer(GL.GL_ARRAY_BUFFER, regionalVbo)
+        GL.glBindVertexArray(geometry.vao)
+        GL.glBindBuffer(GL.GL_ARRAY_BUFFER, geometry.vbo)
         GL.glBufferData(GL.GL_ARRAY_BUFFER, bytes.capacity(), vertices, GL.GL_STATIC_DRAW)
         GL.glEnableVertexAttribArray(0)
         GL.glVertexAttribPointer(0, 4, GL.GL_FLOAT, false, 32, 0)
@@ -453,7 +628,7 @@ class PhotoRenderer(private val assets: AssetManager) : AutoCloseable {
         GL.glVertexAttribPointer(1, 4, GL.GL_FLOAT, false, 32, 16)
         GL.glBindBuffer(GL.GL_ARRAY_BUFFER, 0)
         checkGl("regional emitter geometry upload")
-        regionalUploadedSeed = seed
+        geometry.seed = seed
     }
 
     private fun validateBitmap(bitmap: Bitmap) {
@@ -468,6 +643,18 @@ class PhotoRenderer(private val assets: AssetManager) : AutoCloseable {
     private fun makeCurrent() {
         if (EGL14.eglGetCurrentContext() == context && EGL14.eglGetCurrentSurface(EGL14.EGL_DRAW) == window) return
         if (!EGL14.eglMakeCurrent(display, window, window, context)) throw eglFailure("eglMakeCurrent")
+    }
+
+    private fun rebindWindow() {
+        val target = checkNotNull(nativeWindow)
+        val config = checkNotNull(windowConfig)
+        if (!EGL14.eglMakeCurrent(display, EGL14.EGL_NO_SURFACE, EGL14.EGL_NO_SURFACE, EGL14.EGL_NO_CONTEXT))
+            throw eglFailure("unbind resized window")
+        if (!EGL14.eglDestroySurface(display, window)) throw eglFailure("destroy resized window")
+        window = EGL14.EGL_NO_SURFACE
+        window = EGL14.eglCreateWindowSurface(display, config, target, intArrayOf(EGL14.EGL_NONE), 0)
+        if (window == EGL14.EGL_NO_SURFACE) throw eglFailure("create resized window")
+        makeCurrent()
     }
 
     private fun surfaceDimension(attribute: Int): Int {
@@ -574,6 +761,9 @@ class PhotoRenderer(private val assets: AssetManager) : AutoCloseable {
         display = EGL14.EGL_NO_DISPLAY
         context = EGL14.EGL_NO_CONTEXT
         window = EGL14.EGL_NO_SURFACE
+        nativeWindow = null
+        windowConfig = null
+        resizeRebindPending = false
         vao = 0
         dustVao = 0
         dustVbo = 0
@@ -596,9 +786,15 @@ class PhotoRenderer(private val assets: AssetManager) : AutoCloseable {
         motionMaskNonempty = false
         emitterWeights = null
         regionalRevision = -1L
-        regionalVao = 0
-        regionalVbo = 0
-        regionalUploadedSeed = null
+        legacyGeometry.vao = 0
+        legacyGeometry.vbo = 0
+        legacyGeometry.seed = null
+        stackMode = false
+        stack = emptyList()
+        stackMasks.clear()
+        stackRevision = -1L
+        motions = emptyList()
+        emitters = emptyList()
         cachedCrop = null
     }
 }

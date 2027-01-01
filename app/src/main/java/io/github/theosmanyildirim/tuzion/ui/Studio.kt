@@ -261,7 +261,7 @@ internal fun Studio(resumeRevision: Int, onThemeChanged: (Boolean) -> Unit) {
         else if (wasPending != null) notify(R.string.apply_not_confirmed)
     }
     val applyWallpaper: (LocalItem) -> Unit = apply@{ requested ->
-        if (busy || paintBusy || pendingApplyUri != null || !regionReady || regional.overflowIds.isNotEmpty())
+        if (busy || paintBusy || pendingApplyUri != null || !regionReady)
             return@apply
         commitDraft()
         scope.launch {
@@ -272,7 +272,7 @@ internal fun Studio(resumeRevision: Int, onThemeChanged: (Boolean) -> Unit) {
                     return@launch
                 }
                 val snapshot = items.firstOrNull { it.uri == requested.uri } ?: return@launch
-                if (!regional.overflowIds.isEmpty() || !store.canRead(snapshot)) {
+                if (!store.canRead(snapshot)) {
                     notify(R.string.save_failed)
                 } else if (installed()) {
                     // Existing wallpaper: one explicit tap changes the active scene, no system chooser.
@@ -321,7 +321,7 @@ internal fun Studio(resumeRevision: Int, onThemeChanged: (Boolean) -> Unit) {
                     if (editing && item != null) {
                         Button(onClick = { applyWallpaper(item) },
                             enabled = !busy && !paintBusy && !savingRegion && pendingApplyUri == null &&
-                                regionReady && regional.overflowIds.isEmpty(),
+                                regionReady,
                             modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp)) {
                             Text(stringResource(R.string.apply_wallpaper))
                         }

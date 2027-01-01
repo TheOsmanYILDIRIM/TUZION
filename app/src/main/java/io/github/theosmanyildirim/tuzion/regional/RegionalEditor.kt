@@ -21,6 +21,11 @@ import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.withTransform
+import androidx.compose.ui.graphics.drawscope.clipRect
+import androidx.compose.ui.graphics.StrokeCap
+import io.github.theosmanyildirim.tuzion.ui.CanvasProjection
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.delay
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.res.stringResource
@@ -36,7 +41,6 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlin.math.*
 
-private enum class ToolPanel { NONE, LAYERS, BRUSH, PARAMETERS }
 private data class MaskOverlay(val image: ImageBitmap, val center: UV, val revision: String)
 private fun overlay(mask: RegionMask): MaskOverlay {
     val weights = mask.copyWeights()
@@ -52,330 +56,331 @@ private fun overlay(mask: RegionMask): MaskOverlay {
     return MaskOverlay(image,center,mask.revision)
 }
 
-/** Caller provides EXIF-oriented software preview and owns all draft/active persistence. */
-@Composable
-fun RegionalEditor(photo: Bitmap, project: RegionProject, onChange: (RegionProject) -> Unit,
-                   modifier: Modifier = Modifier) {
-    val history = remember(project.sourceId) { RegionHistory() }
-    RegionalEditor(photo, project, onChange, modifier, null, history, true, {})
-}
 
-/** Full bounded workspace, selected by the parent Motion/Particles tool. */
-@Composable
-internal fun RegionalEditor(photo: Bitmap, project: RegionProject, onChange: (RegionProject) -> Unit,
-    modifier: Modifier, preferredType: RegionType?, history: RegionHistory,
-    enabled: Boolean, onBusyChanged: (Boolean) -> Unit) {
-    key(project.sourceId, project.sourceWidth, project.sourceHeight, preferredType) {
-        RegionalWorkspace(photo, project, onChange, modifier, preferredType, history, enabled, onBusyChanged)
-    }
-}
+/** Presentation state only. The canonical project is owned by Studio, and temporary
+ * stroke previews never enter its persistence path. One raster worker per stroke.
+ */
+internal class RegionalEditorState {
+    private var motionId by mutableStateOf<String?>(null)
+    private var emitterId by mutableStateOf<String?>(null)
+    var brush by mutableStateOf(RegionBrush())
+    var showMask by mutableStateOf(true)
+    var showArrow by mutableStateOf(true)
+    var eyedrop by mutableStateOf(false)
+    var advanced by mutableStateOf(false)
+    var busy by mutableStateOf(false)
+        private set
+    var error by mutableStateOf(false)
+        private set
+    var transientProject by mutableStateOf<RegionProject?>(null)
+        private set
+    var previewPointCount by mutableIntStateOf(0)
+        private set
+    val history = RegionHistory()
+    var historyTick by mutableIntStateOf(0)
+        private set
+    val path = mutableStateListOf<UV?>()
+    var strokeBrush by mutableStateOf(RegionBrush())
+        private set
+    private enum class Phase { DRAWING, RELEASED, CANCELLED }
+    private var phase = Phase.CANCELLED
 
-@Composable
-private fun RegionalWorkspace(photo: Bitmap, project: RegionProject, onChange: (RegionProject) -> Unit,
-    modifier: Modifier, preferredType: RegionType?, history: RegionHistory, enabled: Boolean,
-    onBusyChanged: (Boolean) -> Unit) {
-    val scope = rememberCoroutineScope()
-    val latestProject by rememberUpdatedState(project)
-    val changed by rememberUpdatedState(onChange)
-    var historyTick by remember { mutableIntStateOf(0) }
-    val matching = project.layers.filter { preferredType == null || it.type == preferredType }
-    var selectedId by remember { mutableStateOf<String?>(matching.firstOrNull()?.id) }
-    val selected = matching.firstOrNull { it.id == selectedId } ?: matching.firstOrNull()
-    var panel by remember { mutableStateOf(if (selected == null) ToolPanel.LAYERS else ToolPanel.NONE) }
-    var brush by remember { mutableStateOf(RegionBrush()) }
-    var showMask by remember { mutableStateOf(true) }
-    var showArrow by remember { mutableStateOf(true) }
-    var eyedrop by remember { mutableStateOf(false) }
-    var busy by remember { mutableStateOf(false) }
-    var error by remember { mutableStateOf(false) }
-    var size by remember { mutableStateOf(IntSize.Zero) }
-    var viewport by remember { mutableStateOf<RegionViewport?>(null) }
-    var cursor by remember { mutableStateOf<UV?>(null) }
-    val currentBrush by rememberUpdatedState(brush)
-    val currentSelected by rememberUpdatedState(selected)
-    val currentEyedrop by rememberUpdatedState(eyedrop)
-    val currentBusy by rememberUpdatedState(busy || !enabled)
-    val busyCallback by rememberUpdatedState(onBusyChanged)
-    DisposableEffect(Unit) { onDispose { busyCallback(false) } }
-    val photoImage = remember(photo) { if (photo.isRecycled) null else photo.asImageBitmap() }
-    val aspectError = photoImage == null || photo.isRecycled || photo.width <= 0 || photo.height <= 0 ||
-        abs(photo.width.toDouble()/photo.height - project.sourceWidth.toDouble()/project.sourceHeight) >
-            2.0 / minOf(photo.width,photo.height).coerceAtLeast(1)
-    val selectedMask = selected?.mask
-    val preparedOverlay by produceState<MaskOverlay?>(null, selected?.id, selectedMask?.revision) {
-        value = null
-        if (selectedMask != null) value = withContext(Dispatchers.Default) { overlay(selectedMask) }
+    fun selected(project: RegionProject?, type: RegionType?): RegionLayer? {
+        if (type == null) return null
+        val matching = project?.layers?.filter { it.type == type }.orEmpty()
+        val id = if (type == RegionType.MOTION) motionId else emitterId
+        return matching.firstOrNull { it.id == id } ?: matching.firstOrNull()
     }
-    val maskImage = preparedOverlay?.takeIf { it.revision == selectedMask?.revision }
-    val motionName = stringResource(R.string.regional_motion)
-    val emitterName = stringResource(R.string.regional_emitter)
-    val description = stringResource(R.string.regional_viewport)
-    val overflow = remember(project) { project.toRenderInput().overflowIds }
-    fun update(layer: RegionLayer) {
-        if (!busy && enabled) changed(latestProject.replace(layer))
+    fun select(layer: RegionLayer) {
+        if (layer.type == RegionType.MOTION) motionId = layer.id else emitterId = layer.id
+        eyedrop = false
     }
-    fun commitMask(layer: RegionLayer, mask: RegionMask) {
-        val latest = latestProject.layers.firstOrNull { it.id == layer.id && it.mask.revision == layer.mask.revision } ?: return
-        if (mask.revision == latest.mask.revision) return
-        history.record(layer.id,latest.mask,mask)
+    fun undo(project: RegionProject, change: (RegionProject) -> Unit) {
+        if (!busy) { change(history.undo(project)); historyTick++ }
+    }
+    fun redo(project: RegionProject, change: (RegionProject) -> Unit) {
+        if (!busy) { change(history.redo(project)); historyTick++ }
+    }
+    fun remove(project: RegionProject, layer: RegionLayer, change: (RegionProject) -> Unit) {
+        if (!busy) { history.remove(layer.id); historyTick++; change(project.remove(layer.id)) }
+    }
+    fun commitMask(project: RegionProject, layer: RegionLayer, mask: RegionMask, change: (RegionProject) -> Unit) {
+        val current = project.layers.firstOrNull { it.id == layer.id && it.mask.revision == layer.mask.revision } ?: return
+        if (mask.revision == current.mask.revision) return
+        history.record(layer.id, current.mask, mask)
         historyTick++
-        changed(latestProject.replace(latest.copy(mask=mask)))
+        change(project.replace(current.copy(mask = mask)))
     }
-    fun stroke(layer: RegionLayer, points: List<UV?>, style: RegionBrush, sampleColor: Boolean) {
-        if (busy || !enabled || points.none { it != null }) return
+    fun addPoint(point: UV?, sourceWidth: Int, sourceHeight: Int) {
+        if (phase != Phase.DRAWING || path.lastOrNull() == point && path.isNotEmpty()) return
+        val prior = path.lastOrNull()
+        if (point != null && prior != null &&
+            hypot((point.x-prior.x)*sourceWidth,(point.y-prior.y)*sourceHeight) < .75f) return
+        if (path.size >= MAX_STROKE_POINTS) {
+            error = true
+            cancel()
+        } else path.add(point)
+    }
+    fun finish() { if (phase == Phase.DRAWING) phase = Phase.RELEASED }
+    fun cancel() {
+        phase = Phase.CANCELLED
+        transientProject = null
+        previewPointCount = 0
+        path.clear()
+    }
+    fun begin(photo: Bitmap, layer: RegionLayer, first: UV?, scope: CoroutineScope,
+        project: () -> RegionProject?, change: (RegionProject) -> Unit, onBusy: (Boolean) -> Unit): Boolean {
+        if (busy) return false
         busy = true
-        busyCallback(true)
+        onBusy(true)
         error = false
+        phase = Phase.DRAWING
+        strokeBrush = brush
+        val style = strokeBrush
+        val sample = eyedrop
+        path.clear()
+        path.add(first)
         scope.launch {
             try {
-                if (sampleColor) {
-                    val point = points.firstNotNullOf { it }
-                    val color = withContext(Dispatchers.Default) {
-                        val x = (point.x * photo.width).toInt().coerceIn(0,photo.width-1)
-                        val y = (point.y * photo.height).toInt().coerceIn(0,photo.height-1)
-                        if (photo.config == Bitmap.Config.HARDWARE) {
-                            val copy = photo.copy(Bitmap.Config.ARGB_8888,false) ?: throw IllegalStateException("Photo unavailable")
-                            try { copy.getPixel(x,y) } finally { copy.recycle() }
-                        } else photo.getPixel(x,y)
+                var lastPath: List<UV?> = emptyList()
+                var lastMask = layer.mask
+                var previews = 0
+                // At most one worker in flight, at most 12 provisional rasters/stroke.
+                // Every preview and final result rasterize the ORIGINAL mask, so overlapping
+                // samples never accumulate opacity. A pinch cancels every provisional edit.
+                while (phase != Phase.CANCELLED) {
+                    if (phase == Phase.DRAWING) delay(100)
+                    if (phase == Phase.CANCELLED) break
+                    val released = phase == Phase.RELEASED
+                    val points = path.toList()
+                    if (sample) {
+                        if (!released) continue
+                        val uv = points.firstOrNull { it != null } ?: break
+                        val color = withContext(Dispatchers.Default) {
+                            val x = (uv.x * photo.width).toInt().coerceIn(0, photo.width - 1)
+                            val y = (uv.y * photo.height).toInt().coerceIn(0, photo.height - 1)
+                            if (photo.config == Bitmap.Config.HARDWARE) {
+                                val copy = photo.copy(Bitmap.Config.ARGB_8888, false) ?: error("Photo unavailable")
+                                try { copy.getPixel(x, y) } finally { copy.recycle() }
+                            } else photo.getPixel(x, y)
+                        }
+                        if (phase != Phase.CANCELLED) project()?.let { current ->
+                            current.layers.firstOrNull { it.id == layer.id }?.let {
+                                change(current.replace(it.copy(params = it.params.copy(colorArgb = color))))
+                            }
+                        }
+                        eyedrop = false
+                        break
                     }
-                    val latest = latestProject.layers.firstOrNull { it.id == layer.id } ?: return@launch
-                    changed(latestProject.replace(latest.copy(params=latest.params.copy(colorArgb=color))))
-                    eyedrop = false
-                } else {
-                    val mask = withContext(Dispatchers.Default) { paintMask(layer.mask,points,style) }
-                    commitMask(layer,mask)
+                    if (points != lastPath && points.any { it != null } && (released || previews < 12)) {
+                        lastMask = withContext(Dispatchers.Default) { paintMask(layer.mask, points, style) }
+                        lastPath = points
+                        if (!released) previews++
+                    }
+                    if (phase == Phase.CANCELLED) break
+                    val current = project() ?: break
+                    val target = current.layers.firstOrNull { it.id == layer.id && it.mask.revision == layer.mask.revision } ?: break
+                    if (released) {
+                        commitMask(current, target, lastMask, change)
+                        break
+                    }
+                    if (lastMask.revision != layer.mask.revision && transientProject?.layers
+                            ?.firstOrNull { it.id == layer.id }?.mask?.revision != lastMask.revision) {
+                        transientProject = current.replace(target.copy(mask = lastMask))
+                        previewPointCount = lastPath.size
+                    }
                 }
             } catch (e: CancellationException) { throw e }
             catch (_: Exception) { error = true }
-            finally { busy = false; busyCallback(false) }
+            finally {
+                cancel()
+                busy = false
+                onBusy(false)
+            }
         }
+        return true
     }
+}
 
-    BoxWithConstraints(modifier) {
-    val panelHeight = minOf(220.dp, maxHeight * .40f)
-    Column(Modifier.fillMaxSize()) {
-        if (aspectError) {
-            Box(Modifier.weight(1f).fillMaxWidth(),contentAlignment=Alignment.Center) {
-                Text(stringResource(R.string.regional_source_error))
-            }
-        } else {
-            Canvas(Modifier.weight(1f).fillMaxWidth().background(Color.Black)
-                .semantics { contentDescription = description }
-                .onSizeChanged {
-                    if (size != it) {
-                        size = it
-                        viewport = if (it.width > 0 && it.height > 0) RegionViewport(project.sourceWidth,
-                            project.sourceHeight,it.width.toFloat(),it.height.toFloat()) else null
-                    }
-                }
-                .pointerInput(photo,project.sourceId,selected?.id,size) {
-                    awaitEachGesture {
-                        val first = awaitFirstDown(requireUnconsumed = false)
-                        val target = currentSelected
-                        val style = currentBrush
-                        val sampleColor = currentEyedrop
-                        val accepted = !currentBusy && target != null && !aspectError
-                        val path = ArrayList<UV?>()
-                        var multiple = false
-                        var cancelled = false
-                        var overflowed = false
-                        fun sourceAt(pos: Offset): UV? = viewport?.takeIf { pos.x in 0f..it.width && pos.y in 0f..it.height }
-                            ?.toSource(pos.x,pos.y)
-                        var prev = sourceAt(first.position)
-                        if (accepted) { path.add(prev); cursor=prev }
-                        first.consume()
-                        try {
-                            do {
-                                val event = awaitPointerEvent()
-                                val active = event.changes.filter { it.pressed }
-                                if (event.changes.any { it.isConsumed }) cancelled = true
-                                if (active.size >= 2 || event.changes.count { it.previousPressed } >= 2) {
-                                    multiple = true
-                                    path.clear(); cursor=null
-                                    if (active.size >= 2) {
-                                        val old = event.calculateCentroid(useCurrent=false)
-                                        val now = event.calculateCentroid(useCurrent=true)
-                                        viewport = viewport?.pinch(old.x,old.y,now.x,now.y,event.calculateZoom())
-                                    }
-                                } else if (!multiple && accepted && !cancelled && active.size == 1) {
-                                    val pos = active[0].position
-                                    val uv = sourceAt(pos)
-                                    cursor = uv
-                                    val last = prev
-                                    if (uv == null || last == null ||
-                                        hypot((uv.x-last.x)*project.sourceWidth,(uv.y-last.y)*project.sourceHeight) >= .75f) {
-                                        if (path.size < MAX_STROKE_POINTS) path.add(uv) else overflowed = true
-                                        prev = uv
-                                    }
-                                }
-                                event.changes.forEach { it.consume() }
-                            } while (event.changes.any { it.pressed })
-                            if (!multiple && !cancelled && !overflowed && accepted) {
-                                stroke(target,path,style,sampleColor)
-                            } else if (overflowed && !multiple) error = true
-                        } finally { cursor = null }
-                    }
-                }) {
-                val v = viewport ?: return@Canvas
+/** Transparent mask and provisional stroke overlay, sharing the exact GLES projection.
+ * No second photo, no pointer handler, and no independent zoom or pan.
+ */
+@Composable
+internal fun RegionalPaintOverlay(projection: CanvasProjection, layer: RegionLayer?,
+    state: RegionalEditorState, modifier: Modifier = Modifier) {
+    val mask = layer?.mask
+    val prepared by produceState<MaskOverlay?>(null, layer?.id, mask?.revision) {
+        value = if (mask != null) withContext(Dispatchers.Default) { overlay(mask) } else null
+    }
+    val maskImage = prepared?.takeIf { it.revision == mask?.revision }
+    Canvas(modifier) {
+        val v = projection
+        val d = v.display
+        clipRect(d.x, d.y, d.x + d.w, d.y + d.h) {
+            if (state.showMask && maskImage != null) {
                 withTransform({
-                    translate(v.left,v.top)
-                    scale(v.imageWidth/photo.width,v.imageHeight/photo.height,Offset.Zero)
-                }) { photoImage?.let { drawImage(it) } }
-                if (showMask && maskImage != null) {
-                    withTransform({
-                        translate(v.left,v.top)
-                        scale(v.imageWidth/maskImage.image.width,v.imageHeight/maskImage.image.height,Offset.Zero)
-                    }) { drawImage(maskImage.image) }
-                }
-                if (showMask && showArrow && selected != null && maskImage != null) {
-                    val c = v.toView(maskImage.center)
-                    val start = Offset(c.x,c.y)
-                    val d = Offset(selected.params.directionX*v.imageWidth,selected.params.directionY*v.imageHeight)
-                    val length = d.getDistance()
-                    if (length > .001f) {
-                        val unit = d/length
-                        val tip = start + unit * (min(v.imageWidth,v.imageHeight)*.14f).coerceIn(20f,80f)
-                        val normal = Offset(-unit.y,unit.x)
-                        drawLine(Color.Black,start,tip,5f)
-                        drawLine(Color.White,start,tip,2.5f)
-                        drawLine(Color.White,tip,tip-unit*12f+normal*6f,2.5f)
-                        drawLine(Color.White,tip,tip-unit*12f-normal*6f,2.5f)
-                    }
-                }
-                cursor?.let {
-                    val point = v.toView(it)
-                    val radius = brush.radius * min(v.imageWidth,v.imageHeight)
-                    drawCircle(Color.Black,radius,Offset(point.x,point.y),style=Stroke(4f))
-                    drawCircle(Color.White,radius,Offset(point.x,point.y),style=Stroke(2f))
+                    translate(v.image.x, v.image.y)
+                    scale(v.image.w / maskImage.image.width, v.image.h / maskImage.image.height, Offset.Zero)
+                }) { drawImage(maskImage.image) }
+            }
+            if (state.showMask && state.showArrow && layer != null && maskImage != null) {
+                val c = v.point(maskImage.center)
+                val start = Offset(c.x,c.y)
+                val direction = Offset(layer.params.directionX*v.image.w,layer.params.directionY*v.image.h)
+                val length = direction.getDistance()
+                if (length > .001f) {
+                    val unit = direction/length
+                    val tip = start + unit * (min(v.image.w,v.image.h)*.14f).coerceIn(20f,80f)
+                    val normal = Offset(-unit.y,unit.x)
+                    drawLine(Color.Black,start,tip,5f)
+                    drawLine(Color.White,start,tip,2.5f)
+                    drawLine(Color.White,tip,tip-unit*12f+normal*6f,2.5f)
+                    drawLine(Color.White,tip,tip-unit*12f-normal*6f,2.5f)
                 }
             }
-        }
-        if (busy) LinearProgressIndicator(Modifier.fillMaxWidth())
-        if (error) Text(stringResource(R.string.regional_edit_error),color=MaterialTheme.colorScheme.error)
-        if (overflow.isNotEmpty()) Text(stringResource(R.string.regional_overflow,overflow.size),
-            style=MaterialTheme.typography.labelSmall)
-        Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
-            horizontalArrangement=Arrangement.spacedBy(4.dp),verticalAlignment=Alignment.CenterVertically) {
-            for ((value,label) in listOf(ToolPanel.LAYERS to R.string.regional_layers,
-                ToolPanel.BRUSH to R.string.regional_brush,ToolPanel.PARAMETERS to R.string.regional_parameters)) {
-                FilterChip(panel == value,{ panel = if(panel==value) ToolPanel.NONE else value },
-                    label={ Text(stringResource(label)) },enabled=!busy && enabled)
-            }
-            FilterChip(showMask,{ showMask=!showMask },label={ Text(stringResource(R.string.regional_mask_overlay)) },
-                enabled = enabled && !busy)
-            TextButton(enabled = enabled && !busy, onClick={
-                viewport=if(size.width>0&&size.height>0) RegionViewport(project.sourceWidth,project.sourceHeight,
-                    size.width.toFloat(),size.height.toFloat()) else null
-            }) { Text(stringResource(R.string.regional_fit)) }
-            // Read tick to invalidate button enabled state after edits/undo/redo.
-            val tick = historyTick
-            TextButton(enabled=!busy && enabled && tick>=0 && history.canUndo,onClick={
-                changed(history.undo(latestProject)); historyTick++
-            }) { Text(stringResource(R.string.regional_undo)) }
-            TextButton(enabled=!busy && enabled && tick>=0 && history.canRedo,onClick={
-                changed(history.redo(latestProject)); historyTick++
-            }) { Text(stringResource(R.string.regional_redo)) }
-        }
-        if (panel != ToolPanel.NONE) {
-            Column(Modifier.fillMaxWidth().heightIn(max=panelHeight).verticalScroll(rememberScrollState())
-                .padding(horizontal=8.dp),verticalArrangement=Arrangement.spacedBy(2.dp)) {
-                when(panel) {
-                    ToolPanel.LAYERS -> {
-                        Row(horizontalArrangement=Arrangement.spacedBy(4.dp)) {
-                            if (preferredType != RegionType.EMITTER) TextButton(enabled=!busy && enabled && project.layers.size<MAX_REGIONS,onClick={
-                                val next=latestProject.add(motionName+" "+(latestProject.layers.size+1),RegionType.MOTION)
-                                selectedId=next.layers.last().id; changed(next); showMask=true
-                            }) { Text(stringResource(R.string.regional_add_motion)) }
-                            if (preferredType != RegionType.MOTION) TextButton(enabled=!busy && enabled && project.layers.size<MAX_REGIONS,onClick={
-                                val next=latestProject.add(emitterName+" "+(latestProject.layers.size+1),RegionType.EMITTER)
-                                selectedId=next.layers.last().id; changed(next); showMask=true
-                            }) { Text(stringResource(R.string.regional_add_emitter)) }
-                        }
-                        for (layer in matching) {
-                            FilterChip(selected?.id==layer.id,{ selectedId=layer.id; eyedrop=false },
-                                label={ Text(layer.name + " · " + (if(layer.type==RegionType.MOTION) motionName else emitterName) +
-                                    (if (layer.id in overflow) " · " + stringResource(R.string.regional_not_rendered) else "")) },
-                                enabled=!busy && enabled)
-                        }
-                        selected?.let { layer ->
-                            var name by remember(layer.id,layer.name) { mutableStateOf(layer.name) }
-                            Row(verticalAlignment=Alignment.CenterVertically) {
-                                OutlinedTextField(name,{ name=it.take(64).filterNot { ch -> ch.isISOControl() } },
-                                    Modifier.weight(1f),enabled=!busy && enabled,singleLine=true,
-                                    label={ Text(stringResource(R.string.regional_name)) })
-                                TextButton(enabled=!busy && enabled && name.isNotBlank(),onClick={ update(layer.copy(name=name.trim())) }) {
-                                    Text(stringResource(R.string.regional_rename))
-                                }
-                            }
-                            Row(verticalAlignment=Alignment.CenterVertically) {
-                                Switch(layer.enabled,{ update(layer.copy(enabled=it)) },enabled=!busy && enabled)
-                                Text(stringResource(R.string.regional_enabled))
-                                Spacer(Modifier.weight(1f))
-                                if (preferredType == null) TextButton(enabled=!busy && enabled,onClick={
-                                    update(layer.copy(type=if(layer.type==RegionType.MOTION) RegionType.EMITTER else RegionType.MOTION))
-                                }) { Text(stringResource(R.string.regional_switch_type)) }
-                                TextButton(enabled=!busy && enabled,onClick={
-                                    history.remove(layer.id); historyTick++; changed(latestProject.remove(layer.id))
-                                    selectedId=null; eyedrop=false
-                                }) { Text(stringResource(R.string.regional_delete)) }
-                            }
-                        }
+            // A visible provisional stroke/cursor immediately follows touch, even while
+            // the bounded worker or GPU upload is preparing the new immutable mask.
+            val radius = state.strokeBrush.radius * min(v.image.w, v.image.h)
+            val tint = if (state.strokeBrush.erase) Color(0xffffb85c) else Color(0xff00dfff)
+            var previous: Offset? = null
+            val processed = if (maskImage != null && state.transientProject != null)
+                (state.previewPointCount - 1).coerceAtLeast(0) else 0
+            state.path.forEachIndexed { index, uv ->
+                if (uv == null) previous = null
+                else {
+                    val p = v.point(uv)
+                    val pos = Offset(p.x, p.y)
+                    if (!state.eyedrop && state.showMask && index >= processed) {
+                        val before = previous
+                        if (before == null || index == processed) drawCircle(tint.copy(alpha = .34f), radius, pos)
+                        else drawLine(tint.copy(alpha = .34f), before, pos, radius * 2f, cap = StrokeCap.Round)
                     }
-                    ToolPanel.BRUSH -> {
-                        Row(verticalAlignment=Alignment.CenterVertically) {
-                            FilterChip(!brush.erase,{ brush=brush.copy(erase=false); eyedrop=false; showMask=true },
-                                label={ Text(stringResource(R.string.regional_paint)) },enabled=!busy && enabled)
-                            FilterChip(brush.erase,{ brush=brush.copy(erase=true); eyedrop=false; showMask=true },
-                                label={ Text(stringResource(R.string.regional_erase)) },enabled=!busy && enabled)
-                            TextButton(enabled=!busy && enabled && selected!=null,onClick={
-                                selected?.let { l ->
-                                    if (!l.mask.isEmpty) commitMask(l,RegionMask.empty(project.sourceWidth,project.sourceHeight))
-                                }
-                            }) { Text(stringResource(R.string.regional_clear)) }
-                        }
-                        RegionSlider(R.string.regional_radius,brush.radius,.005f.. .2f,!busy && enabled) { brush=brush.copy(radius=it) }
-                        RegionSlider(R.string.regional_strength,brush.strength,.01f..1f,!busy && enabled) { brush=brush.copy(strength=it) }
-                        RegionSlider(R.string.regional_hardness,brush.hardness,0f..1f,!busy && enabled) { brush=brush.copy(hardness=it) }
-                    }
-                    ToolPanel.PARAMETERS -> selected?.let { layer ->
-                        val p = layer.params
-                        val angle = atan2(p.directionY,p.directionX)*180f/PI.toFloat()
-                        RegionSlider(R.string.regional_direction,angle,-180f..180f,!busy && enabled) {
-                            val rad=it*PI.toFloat()/180f
-                            update(layer.copy(params=p.copy(directionX=cos(rad),directionY=sin(rad))))
-                        }
-                        Row(verticalAlignment=Alignment.CenterVertically) {
-                            Switch(showArrow,{ showArrow=it }); Text(stringResource(R.string.regional_arrow))
-                        }
-                        if(layer.type==RegionType.MOTION) {
-                            RegionSlider(R.string.regional_amplitude,p.amplitude,0f.. .02f,!busy && enabled) { update(layer.copy(params=p.copy(amplitude=it))) }
-                            RegionSlider(R.string.regional_period,p.periodSeconds,1f..16f,!busy && enabled) { update(layer.copy(params=p.copy(periodSeconds=it))) }
-                        } else {
-                            RegionSlider(R.string.regional_count,p.count.toFloat(),0f..256f,!busy && enabled) { update(layer.copy(params=p.copy(count=it.roundToInt()))) }
-                            RegionSlider(R.string.regional_opacity,p.opacity,0f..1f,!busy && enabled) { update(layer.copy(params=p.copy(opacity=it))) }
-                            RegionSlider(R.string.regional_particle_radius,p.radius,1f..12f,!busy && enabled) { update(layer.copy(params=p.copy(radius=it))) }
-                            RegionSlider(R.string.regional_speed,p.speed,0f.. .2f,!busy && enabled) { update(layer.copy(params=p.copy(speed=it))) }
-                            RegionSlider(R.string.regional_lifetime,p.lifetimeSeconds,.25f..16f,!busy && enabled) { update(layer.copy(params=p.copy(lifetimeSeconds=it))) }
-                            Row(verticalAlignment=Alignment.CenterVertically) {
-                                Box(Modifier.size(24.dp).background(Color(p.colorArgb)))
-                                FilterChip(eyedrop,{ eyedrop=!eyedrop },label={ Text(stringResource(R.string.regional_eyedropper)) },enabled=!busy && enabled)
-                            }
-                        }
-                    }
-                    ToolPanel.NONE -> Unit
+                    previous = pos
                 }
+            }
+            previous?.let {
+                drawCircle(Color.Black,radius,it,style=Stroke(4f))
+                drawCircle(Color.White,radius,it,style=Stroke(2f))
             }
         }
     }
+}
+
+/** Inline layer selection and direct brush/effect controls. Advanced settings collapse
+ * independently, but routine painting never needs another tool sub-screen.
+ */
+@Composable
+internal fun RegionalEditor(project: RegionProject, type: RegionType, state: RegionalEditorState,
+    enabled: Boolean, onChange: (RegionProject) -> Unit) {
+    val matching = project.layers.filter { it.type == type }
+    val selected = state.selected(project, type)
+    val allowed = enabled && !state.busy
+    val motion = type == RegionType.MOTION
+    val name = stringResource(if (motion) R.string.regional_motion else R.string.regional_emitter)
+    var expanded by remember { mutableStateOf(false) }
+    val latest by rememberUpdatedState(project)
+    val changed by rememberUpdatedState(onChange)
+    fun update(transform: (RegionLayer) -> RegionLayer) {
+        if (!allowed || selected == null) return
+        latest.layers.firstOrNull { it.id == selected.id }?.let { changed(latest.replace(transform(it))) }
+    }
+    Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            Box(Modifier.weight(1f)) {
+                OutlinedButton(enabled = allowed && matching.isNotEmpty(), onClick = { expanded = true },
+                    modifier = Modifier.fillMaxWidth()) {
+                    Text(selected?.name ?: name, maxLines = 1)
+                }
+                DropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
+                    matching.forEach { layer ->
+                        DropdownMenuItem(text = { Text(layer.name) },
+                            onClick = { state.select(layer); expanded = false })
+                    }
+                }
+            }
+            TextButton(enabled = allowed && project.layers.size < MAX_REGIONS, onClick = {
+                val next = latest.add(name + " " + (latest.layers.size + 1), type)
+                state.select(next.layers.last())
+                state.showMask = true
+                changed(next)
+            }) { Text(stringResource(if (motion) R.string.regional_add_motion else R.string.regional_add_emitter)) }
+        }
+        if (selected != null) {
+            Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                FilterChip(state.brush.erase, { state.brush = state.brush.copy(erase = !state.brush.erase); state.eyedrop = false },
+                    label = { Text(stringResource(R.string.regional_erase)) }, enabled = allowed)
+                FilterChip(state.showMask, { state.showMask = !state.showMask },
+                    label = { Text(stringResource(R.string.regional_mask_overlay)) }, enabled = allowed)
+                val tick = state.historyTick
+                TextButton(enabled = allowed && tick >= 0 && state.history.canUndo, onClick = { state.undo(latest, changed) }) {
+                    Text(stringResource(R.string.regional_undo))
+                }
+                TextButton(enabled = allowed && tick >= 0 && state.history.canRedo, onClick = { state.redo(latest, changed) }) {
+                    Text(stringResource(R.string.regional_redo))
+                }
+            }
+            RegionSlider(R.string.regional_radius,state.brush.radius,.005f.. .2f,allowed) { state.brush=state.brush.copy(radius=it) }
+            RegionSlider(R.string.regional_strength,state.brush.strength,.01f..1f,allowed) { state.brush=state.brush.copy(strength=it) }
+            val p = selected.params
+            val angle = atan2(p.directionY,p.directionX)*180f/PI.toFloat()
+            RegionSlider(R.string.regional_direction,angle,-180f..180f,allowed) {
+                val rad=it*PI.toFloat()/180f
+                update { l -> l.copy(params=l.params.copy(directionX=cos(rad),directionY=sin(rad))) }
+            }
+            if (motion) {
+                RegionSlider(R.string.regional_amplitude,p.amplitude,0f.. .02f,allowed) { update { l -> l.copy(params=l.params.copy(amplitude=it)) } }
+                RegionSlider(R.string.regional_period,p.periodSeconds,1f..16f,allowed) { update { l -> l.copy(params=l.params.copy(periodSeconds=it)) } }
+            } else {
+                RegionSlider(R.string.regional_count,p.count.toFloat(),0f..256f,allowed) { update { l -> l.copy(params=l.params.copy(count=it.roundToInt())) } }
+                RegionSlider(R.string.regional_opacity,p.opacity,0f..1f,allowed) { update { l -> l.copy(params=l.params.copy(opacity=it)) } }
+            }
+            TextButton(enabled=allowed,onClick={state.advanced=!state.advanced}) {
+                Text(stringResource(R.string.advanced_settings))
+            }
+            if (state.advanced) {
+                RegionSlider(R.string.regional_hardness,state.brush.hardness,0f..1f,allowed) { state.brush=state.brush.copy(hardness=it) }
+                Row(verticalAlignment=Alignment.CenterVertically) {
+                    Switch(state.showArrow,{state.showArrow=it},enabled=allowed); Text(stringResource(R.string.regional_arrow))
+                }
+                if (!motion) {
+                    RegionSlider(R.string.regional_particle_radius,p.radius,1f..12f,allowed) { update { l -> l.copy(params=l.params.copy(radius=it)) } }
+                    RegionSlider(R.string.regional_speed,p.speed,0f.. .2f,allowed) { update { l -> l.copy(params=l.params.copy(speed=it)) } }
+                    RegionSlider(R.string.regional_lifetime,p.lifetimeSeconds,.25f..16f,allowed) { update { l -> l.copy(params=l.params.copy(lifetimeSeconds=it)) } }
+                    Row(verticalAlignment=Alignment.CenterVertically) {
+                        Box(Modifier.size(24.dp).background(Color(p.colorArgb)))
+                        FilterChip(state.eyedrop,{state.eyedrop=!state.eyedrop},label={Text(stringResource(R.string.regional_eyedropper))},enabled=allowed)
+                    }
+                }
+                var rename by remember(selected.id,selected.name) { mutableStateOf(selected.name) }
+                Row(verticalAlignment=Alignment.CenterVertically) {
+                    OutlinedTextField(rename,{rename=it.take(64).filterNot { ch -> ch.isISOControl() }},
+                        Modifier.weight(1f),enabled=allowed,singleLine=true,label={Text(stringResource(R.string.regional_name))})
+                    TextButton(enabled=allowed && rename.isNotBlank(),onClick={update { it.copy(name=rename.trim()) }}) {
+                        Text(stringResource(R.string.regional_rename))
+                    }
+                }
+                Row(verticalAlignment=Alignment.CenterVertically) {
+                    Switch(selected.enabled,{value -> update { it.copy(enabled=value) }},enabled=allowed)
+                    Text(stringResource(R.string.regional_enabled))
+                    Spacer(Modifier.weight(1f))
+                    TextButton(enabled=allowed,onClick={state.remove(latest,selected,changed)}) {Text(stringResource(R.string.regional_delete))}
+                }
+                TextButton(enabled=allowed && !selected.mask.isEmpty,onClick={
+                    state.commitMask(latest,selected,RegionMask.empty(project.sourceWidth,project.sourceHeight),changed)
+                }) {Text(stringResource(R.string.regional_clear))}
+            }
+        }
     }
 }
 
 @Composable
 private fun RegionSlider(label: Int,value: Float,range: ClosedFloatingPointRange<Float>,enabled: Boolean,
                          onChange: (Float)->Unit) {
+    val name = stringResource(label)
     Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.SpaceBetween) {
-        Text(stringResource(label),style=MaterialTheme.typography.labelSmall)
+        Text(name,style=MaterialTheme.typography.labelSmall)
         Text(java.lang.String.format(LocalConfiguration.current.locales[0],"%.3f",value),style=MaterialTheme.typography.labelSmall)
     }
-    Slider(value,onChange,valueRange=range,enabled=enabled)
+    Slider(value,onChange,valueRange=range,enabled=enabled,modifier=Modifier.semantics { contentDescription = name })
 }

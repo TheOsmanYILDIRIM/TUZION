@@ -127,14 +127,13 @@ internal fun PhotoEffectPreviewSlot(photo: Bitmap, scene: PhotoScene, fps: Int, 
     )) { status = it }
 }
 
-/** Actual source-anchored regional GLES playback, including truthful renderer status. */
+/** The persistent preview host supports a real frozen animation clock. */
+internal const val PREVIEW_PLAYBACK_BOUND = true
+
+/** Persistent source-anchored regional GLES playback, including truthful renderer status. */
 @Composable
 internal fun RegionalPreviewSlot(photo: Bitmap, scene: PhotoScene, fps: Int,
-    regional: RegionRenderInput, modifier: Modifier = Modifier) {
-    var status by remember(photo) { mutableStateOf(LivePhotoPreviewStatus.PREPARING) }
-    val description = stringResource(R.string.fx_live_preview)
-    RegionalLivePhotoPreview(photo, scene, fps, regional, modifier.then(
-        if (status == LivePhotoPreviewStatus.RENDERED) Modifier.semantics { contentDescription = description }
-        else Modifier
-    )) { status = it }
+    regional: RegionRenderInput, modifier: Modifier = Modifier, playing: Boolean = true,
+    onStatus: (LivePhotoPreviewStatus) -> Unit = {}) {
+    RegionalLivePhotoPreview(photo, scene, fps, regional, modifier, playing = playing, onStatus = onStatus)
 }

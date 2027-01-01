@@ -14,6 +14,16 @@ uniform float uVignette;
 uniform vec4 uGrade; // contrast, temperature, shadows, highlights
 uniform sampler2D uRegionalMask;
 uniform vec4 uRegionalWind; // source direction xy, amplitude, phase
+uniform sampler2D uLayerMask0;
+uniform sampler2D uLayerMask1;
+uniform sampler2D uLayerMask2;
+uniform sampler2D uLayerMask3;
+uniform sampler2D uLayerMask4;
+uniform sampler2D uLayerMask5;
+uniform sampler2D uLayerMask6;
+uniform sampler2D uLayerMask7;
+uniform vec4 uLayerWind[8];
+uniform int uLayerCount;
 const float TAU = 6.28318530718;
 vec3 toLinear(vec3 c) {
     return mix(c / 12.92, pow((c + 0.055) / 1.055, vec3(2.4)), step(vec3(0.04045), c));
@@ -49,6 +59,34 @@ bool pathPainted(vec2 origin, vec2 target) {
     }
     return true;
 }
+// The sampler is selected by a constant-index branch (ES 3.0 does not
+// guarantee dynamically indexed sampler arrays).
+bool stackPathPainted(sampler2D maskTexture, vec2 origin, vec2 target) {
+    vec2 travel = (target - origin) * vec2(textureSize(maskTexture, 0));
+    int steps = max(1, int(ceil(length(travel) * 2.0)));
+    for (int i = 1; i <= 42; ++i) {
+        if (i > steps) break;
+        if (texture(maskTexture, mix(origin, target, float(i) / float(steps))).r == 0.0) return false;
+    }
+    return true;
+}
+vec2 layerWarp(sampler2D maskTexture, vec4 wind, vec2 source, vec2 uv) {
+    vec2 original = texture(maskTexture, source).rg;
+    if (original.r == 0.0) return uv;
+    vec2 current = texture(maskTexture, uv).rg;
+    float weight = min(original.r, current.r);
+    if (weight == 0.0) return uv;
+    float safeDistance = min(original.g, current.g) * 0.064;
+    float safeAmplitude = min(safeDistance * 0.4, wind.z *
+        smoothstep(0.0, 3.0 * wind.z, safeDistance));
+    vec2 dir = wind.xy / max(1.0, length(wind.xy));
+    vec2 delta = dir * (weight * safeAmplitude * sin(TAU * (wind.w + uv.y)));
+    vec2 candidate = uv + delta;
+    if (any(lessThan(candidate, vec2(0.0))) || any(greaterThan(candidate, vec2(1.0)))) return uv;
+    float targetWeight = texture(maskTexture, candidate).r;
+    vec2 tapered = uv + delta * targetWeight;
+    return targetWeight > 0.0 && stackPathPainted(maskTexture, uv, tapered) ? tapered : uv;
+}
 void main() {
     vec2 uv = uCrop.xy + vUv * uCrop.zw;
     if (uRegionalWind.z > 0.0) {
@@ -70,6 +108,16 @@ void main() {
             }
         }
     }
+    // Apply motion layers in project order; original UV guard protects the union exterior.
+    vec2 source = uCrop.xy + vUv * uCrop.zw;
+    if (uLayerCount > 0) uv = layerWarp(uLayerMask0, uLayerWind[0], source, uv);
+    if (uLayerCount > 1) uv = layerWarp(uLayerMask1, uLayerWind[1], source, uv);
+    if (uLayerCount > 2) uv = layerWarp(uLayerMask2, uLayerWind[2], source, uv);
+    if (uLayerCount > 3) uv = layerWarp(uLayerMask3, uLayerWind[3], source, uv);
+    if (uLayerCount > 4) uv = layerWarp(uLayerMask4, uLayerWind[4], source, uv);
+    if (uLayerCount > 5) uv = layerWarp(uLayerMask5, uLayerWind[5], source, uv);
+    if (uLayerCount > 6) uv = layerWarp(uLayerMask6, uLayerWind[6], source, uv);
+    if (uLayerCount > 7) uv = layerWarp(uLayerMask7, uLayerWind[7], source, uv);
     if (uWind > 0.0) {
         float weight = texture(uMask, uv).r;
         float phase = TAU * uPhase;

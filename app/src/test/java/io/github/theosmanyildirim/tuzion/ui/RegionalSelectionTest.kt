@@ -27,17 +27,18 @@ class RegionalSelectionTest {
         assertEquals(.3f, scene.shadows, 0f)
         assertEquals(-.4f, scene.highlights, 0f)
     }
-    @Test fun immutableSnapshotValidationRejectsOverflowAndWrongSource() {
+    @Test fun immutableSnapshotValidationAcceptsFullStackAndRejectsWrongSource() {
         val store = RegionStore(temp.newFolder())
         val project = RegionProject(uri, 8, 4, listOf(layer("hair", RegionType.MOTION), layer("dust", RegionType.EMITTER)))
         val active = store.prepareActive(project).token
         assertTrue(validateRegionForApply(store, item(active)))
         assertFalse(validateRegionForApply(store, item(active).copy(uri = "content://example/other")))
         assertFalse(validateRegionForApply(store, item("broken")))
-        val next = project.withLayers(project.layers + layer("extra", RegionType.MOTION))
+        val next = project.withLayers(project.layers + (1..6).map { layer("extra-$it", RegionType.MOTION) })
         val draft = store.prepareActive(next).token
         assertNotEquals(active, draft)
-        assertFalse(validateRegionForApply(store, item(draft)))
+        assertTrue(validateRegionForApply(store, item(draft)))
+        assertEquals(8, store.loadSnapshot(uri, RegionSnapshotRef.parse(draft)).toRenderInput().renderLayers.size)
         assertTrue(validateRegionForApply(store, item(active)))
         assertEquals(2, store.loadSnapshot(uri, RegionSnapshotRef.parse(active)).layers.size)
         assertNull(store.loadActive(uri))

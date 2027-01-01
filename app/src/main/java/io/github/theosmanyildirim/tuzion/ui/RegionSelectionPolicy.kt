@@ -27,7 +27,7 @@ internal fun validateRegionForApply(store: RegionStore, raw: LocalItem): Boolean
     val token = item.regionSnapshot ?: return true
     return try {
         val project = store.loadSnapshot(item.uri, RegionSnapshotRef.parse(token))
-        project.toRenderInput().overflowIds.isEmpty()
+        project.sourceId == item.uri && project.toRenderInput().renderLayers.size <= io.github.theosmanyildirim.tuzion.regional.MAX_REGIONS
     } catch (_: Exception) { false }
 }
 

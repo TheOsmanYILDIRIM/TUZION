@@ -119,6 +119,22 @@ class RegionalSceneTest {
         assertTrue(packedMotionMask(3, 3, IntArray(9) { gray(0) }).all { it == gray(0) })
     }
 
+    @Test fun stackAllowsEightIndependentLayersAndRejectsInvalidIdsAndTypes() {
+        val layers = List(8) { i ->
+            if (i % 2 == 0) RegionalLayerScene("layer-$i", motion=RegionalMotion(amplitude=.01f))
+            else RegionalLayerScene("layer-$i",emitter=RegionalEmitter(count=256,seed=i))
+        }
+        validateRegionalLayers(layers)
+        assertEquals(1024,layers.mapNotNull { it.emitter }.sumOf { it.count })
+        assertThrows(IllegalArgumentException::class.java) { validateRegionalLayers(layers + layers[0]) }
+        assertThrows(IllegalArgumentException::class.java) { validateRegionalLayers(listOf(layers[0],layers[0])) }
+        assertThrows(IllegalArgumentException::class.java) { RegionalLayerScene("../bad",motion=RegionalMotion()) }
+        assertThrows(IllegalArgumentException::class.java) { RegionalLayerScene("empty") }
+        assertThrows(IllegalArgumentException::class.java) {
+            RegionalLayerScene("both",RegionalMotion(),RegionalEmitter())
+        }
+    }
+
     @Test fun phaseWrapAndMinimumLifetime() {
         val emitter = RegionalEmitter(lifetimeSeconds = .25f)
         assertEquals(250_000_000L, emitter.periodNanos)
