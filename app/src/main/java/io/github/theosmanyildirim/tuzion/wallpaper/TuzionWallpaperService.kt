@@ -320,7 +320,7 @@ class TuzionWallpaperService : WallpaperService() {
             main.removeCallbacks(effectTick)
             val input = effectInput ?: return
             if (!shouldRenderEffect(canDraw(), effectInFlight, dirty, input.scene, actualRegionalAnimation)) return
-            val at = if (input.scene.motionActive || actualRegionalAnimation) maxOf(SystemClock.uptimeMillis(), nextEffectAt)
+            val at = if (actualRegionalAnimation) maxOf(SystemClock.uptimeMillis(), nextEffectAt)
                 else SystemClock.uptimeMillis()
             main.postAtTime(effectTick, at)
         }

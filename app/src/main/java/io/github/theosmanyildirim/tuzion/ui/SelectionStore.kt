@@ -67,7 +67,7 @@ internal class SelectionStore(context: Context) {
             // without effect keys leave the library record intact.
             val prefs = selection.all
             if (item.kind == "photo" && prefs["draft_uri"] == item.uri && prefs["draft_kind"] == "photo") {
-                item.copy(effects = if (prefs.keys.any { it.startsWith("draft_fx_") })
+                item.copy(effects = if (PhotoEffects().values("draft_").keys.any { it in prefs })
                     PhotoEffects.read("draft_") { prefs[it] } else item.effects,
                     // Library record is written first; do not replace its newer
                     // immutable token with an older draft pointer after interruption.
@@ -115,13 +115,7 @@ internal class SelectionStore(context: Context) {
             .putInt(prefix + "fps", item.fps).apply {
                 if (item.regionSnapshot == null) remove(prefix + "region_snapshot")
                 else putString(prefix + "region_snapshot", item.regionSnapshot)
-                item.effects.values(prefix).forEach { (key, value) ->
-                    when (value) {
-                        is Float -> putFloat(key, value)
-                        is Int -> putInt(key, value)
-                        else -> error("Unexpected effect parameter type")
-                    }
-                }
+                item.effects.values(prefix).forEach { (key, value) -> putFloat(key, value) }
             }
     }
     fun saveDraft(item: LocalItem, items: List<LocalItem>) {

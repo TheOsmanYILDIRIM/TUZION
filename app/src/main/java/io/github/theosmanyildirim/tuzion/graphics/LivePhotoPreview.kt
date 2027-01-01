@@ -333,12 +333,10 @@ private class PreviewWorker(context: Context, private val callback: (LivePhotoPr
     private var surface: Surface? = null
     private var preparedSource: Bitmap? = null
     private var prepared: Bitmap? = null
-    private var mask: Bitmap? = null
     private var uploadRevision = 0L
     private var regionalUploadRevision = 0L
     private val regionalCache = PreviewRegionalCache()
     private var uploadedPhoto: Bitmap? = null
-    private var uploadedMask: Bitmap? = null
     private var submitted: PhotoScene? = null
     private var missed = 0
     private var lastSerial = -1L
@@ -461,15 +459,13 @@ private class PreviewWorker(context: Context, private val callback: (LivePhotoPr
             attached = null
             attachedProducerEpoch = -1L
             uploadedPhoto = null
-            uploadedMask = null
+
             submitted = null
             regionalCache.invalidate()
         }
     }
 
     private fun recyclePrepared() {
-        mask?.recycle()
-        mask = null
         prepared?.recycle()
         prepared = null
         preparedSource = null
@@ -566,16 +562,6 @@ private class PreviewWorker(context: Context, private val callback: (LivePhotoPr
                 preparedSource = input.photo
             }
             val photo = checkNotNull(prepared)
-            if (input.scene.windAmplitude > 0f && mask == null) {
-                mask = Bitmap.createBitmap(photo.width, photo.height, Bitmap.Config.ARGB_8888,
-                    false, ColorSpace.get(ColorSpace.Named.SRGB)).apply {
-                    eraseColor(Color.WHITE)
-                    setHasAlpha(false)
-                }
-            } else if (input.scene.windAmplitude == 0f && mask != null) {
-                mask?.recycle()
-                mask = null
-            }
             if (!isCurrent(snapshot)) return
             val engine = renderer ?: PhotoRenderer(assets).also { renderer = it }
             if (attached == null) {
@@ -590,11 +576,10 @@ private class PreviewWorker(context: Context, private val callback: (LivePhotoPr
                 attached = target
             }
             if (!isCurrent(snapshot)) return
-            if (uploadedPhoto !== photo || uploadedMask !== mask) {
-                check(engine.upload(target.generation, ++uploadRevision, photo, mask))
+            if (uploadedPhoto !== photo) {
+                check(engine.upload(target.generation, ++uploadRevision, photo))
                 uploadedPhoto = photo
-                uploadedMask = mask
-                // Every photo/legacy-mask upload clears renderer-local masks.
+                // Every photo upload clears renderer-local masks.
                 regionalCache.invalidate()
             }
             if (!isCurrent(snapshot)) return

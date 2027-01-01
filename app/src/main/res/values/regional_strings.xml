@@ -9,7 +9,7 @@
     <string name="regional_layers">Regions</string>
     <string name="regional_brush">Brush</string>
     <string name="regional_parameters">Settings</string>
-    <string name="regional_mask_overlay">Mask overlay</string>
+    <string name="regional_mask_overlay">Effective mask</string>
     <string name="regional_fit">Fit</string>
     <string name="regional_undo">Undo</string>
     <string name="regional_redo">Redo</string>
@@ -37,4 +37,7 @@
     <string name="regional_lifetime">Lifetime (s)</string>
     <string name="regional_eyedropper">Sample source color</string>
     <string name="regional_not_rendered">Not rendered</string>
+    <string name="regional_brush_softness">Brush softness</string>
+    <string name="regional_edge_softness">Edge softness</string>
+    <string name="regional_spread">Spread</string>
 </resources>

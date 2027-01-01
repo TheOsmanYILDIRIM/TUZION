@@ -24,7 +24,7 @@ internal fun previewScene(scene: PhotoScene): PhotoScene {
 internal fun previewFps(fps: Int): Int = when (fps) { 15, 30, 60 -> fps; else -> 30 }
 internal fun previewFramePeriodMs(fps: Int): Long = (1000L + previewFps(fps) - 1) / previewFps(fps)
 internal fun previewMotion(scene: PhotoScene, regionalAnimationActive: Boolean = false): Boolean =
-    scene.windAmplitude > 0f || scene.dustActive || regionalAnimationActive
+    regionalAnimationActive
 
 internal fun previewAccepts(serial: Long, latestSerial: Long, visible: Boolean, disposed: Boolean): Boolean =
     serial == latestSerial && visible && !disposed

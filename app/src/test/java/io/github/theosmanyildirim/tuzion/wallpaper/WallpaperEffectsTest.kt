@@ -19,12 +19,6 @@ class WallpaperEffectsTest {
         assertEquals(0f, scene.exposure, 0f)
         assertEquals(2f, scene.saturation, 0f)
         assertEquals(0f, scene.vignette, 0f)
-        assertEquals(.02f, scene.windAmplitude, 0f)
-        assertEquals(4f, scene.windPeriodSeconds, 0f)
-        assertEquals(256, scene.dustCount)
-        assertEquals(.25f, scene.dustOpacity, 0f)
-        assertEquals(1f, scene.dustRadius, 0f)
-        assertEquals(Int.MIN_VALUE, scene.dustSeed)
     }
 
     @Test fun physicalCropOrderAndFixedLeftMatchCanvas() {
@@ -38,12 +32,16 @@ class WallpaperEffectsTest {
         assertEquals(1f, fixed.exposure, 0f)
     }
 
-    @Test fun staticAndMotionDecisions() {
-        assertFalse(PhotoScene(exposure = 1f, vignette = .5f).motionActive)
-        assertFalse(PhotoScene(dustCount = 2, dustOpacity = 0f).motionActive)
-        assertTrue(PhotoScene(dustCount = 2).motionActive)
-        assertTrue(PhotoScene(windAmplitude = .01f).motionActive)
-        assertTrue(PhotoScene(dustCount = 0, windPeriodSeconds = 16f).effectsIdentity)
+    @Test fun obsoleteGlobalPrefsNeverEnableMotionOrGpu() {
+        val old = mapOf("fx_wind_amplitude" to .02f, "fx_wind_period" to 8f,
+            "fx_dust_count" to 256, "fx_dust_opacity" to 1f,
+            "fx_dust_radius" to 12f, "fx_dust_seed" to -9)
+        val scene = readEffects(old::get)
+        assertEquals(PhotoScene(), scene)
+        assertFalse(scene.motionActive)
+        assertFalse(shouldRenderEffect(true, false, false, scene, false))
+        assertTrue(shouldRenderEffect(true, false, false, scene, true))
+        assertEquals(PhotoScene(exposure = .5f), readEffects((old + ("fx_exposure" to .5f))::get))
     }
 
     @Test fun cadenceIsBoundedAndInvalidFpsDefaults() {
@@ -56,12 +54,11 @@ class WallpaperEffectsTest {
 
     @Test fun schedulerDoesNotQueueOrRedrawStaticScenesWithoutDirtyWork() {
         val grade = PhotoScene(exposure = 1f)
-        val motion = PhotoScene(windAmplitude = .01f)
         assertTrue(shouldRenderEffect(true, false, true, grade))
         assertFalse(shouldRenderEffect(true, false, false, grade))
-        assertTrue(shouldRenderEffect(true, false, false, motion))
-        assertFalse(shouldRenderEffect(true, true, true, motion))
-        assertFalse(shouldRenderEffect(false, false, true, motion))
+        assertTrue(shouldRenderEffect(true, false, false, grade, true))
+        assertFalse(shouldRenderEffect(true, true, true, grade, true))
+        assertFalse(shouldRenderEffect(false, false, true, grade, true))
     }
 
     @Test fun staleGenerationAndHiddenMotionCannotRender() {

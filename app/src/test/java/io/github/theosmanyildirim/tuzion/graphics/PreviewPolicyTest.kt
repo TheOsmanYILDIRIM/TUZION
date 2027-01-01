@@ -21,9 +21,6 @@ class PreviewPolicyTest {
     @Test fun staticOnlyDirtyAndMotionBounded() {
         assertFalse(previewMotion(PhotoScene()))
         assertFalse(previewMotion(PhotoScene(exposure = 1f, vignette = .7f)))
-        assertFalse(previewMotion(PhotoScene(dustCount = 10, dustOpacity = 0f)))
-        assertTrue(previewMotion(PhotoScene(windAmplitude = .001f)))
-        assertTrue(previewMotion(PhotoScene(dustCount = 1)))
         assertNull(previewNextDelay(open.open, false, true, 0, 30, 0))
         assertEquals(67L, previewFramePeriodMs(15))
         assertEquals(34L, previewFramePeriodMs(30))
@@ -39,7 +36,6 @@ class PreviewPolicyTest {
         val grade = PhotoScene(contrast = 1.3f, temperature = .5f, shadows = .2f, highlights = -.2f)
         assertFalse(previewMotion(grade, false))
         assertTrue(previewMotion(grade, true))
-        assertTrue(previewMotion(PhotoScene(windAmplitude = .001f), false))
         assertNull(previewNextDelay(true, previewMotion(grade, false), true, 0, 60, 0))
         assertEquals(17L, previewNextDelay(true, previewMotion(grade, true), true, 0, 60, 0))
         assertNull(previewNextDelay(false, previewMotion(grade, true), true, 0, 60, 0))
@@ -63,7 +59,7 @@ class PreviewPolicyTest {
         assertTrue(cache.needsMasks(region.copy(sourceId = "source-b").maskKey))
         assertTrue(cache.needsMasks(RegionRenderInput("source-a").maskKey))
         assertTrue(cache.needsMasks(region.copy(emitterMask = RegionMask.empty(20, 10)).maskKey))
-        // Both a photo swap and a legacy white-mask replacement invoke invalidate().
+        // Photo replacement and EGL producer recreation invoke invalidate().
         repeat(2) {
             cache.invalidate()
             assertTrue(cache.needsScene(region.scene))

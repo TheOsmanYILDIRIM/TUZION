@@ -3,11 +3,7 @@ precision highp float;
 in vec2 vUv;
 out vec4 fragColor;
 uniform sampler2D uPhoto;
-uniform sampler2D uMask;
 uniform vec4 uCrop;
-uniform vec2 uTexel;
-uniform float uWind;
-uniform float uPhase;
 uniform float uExposure;
 uniform float uSaturation;
 uniform float uVignette;
@@ -118,12 +114,6 @@ void main() {
     if (uLayerCount > 5) uv = layerWarp(uLayerMask5, uLayerWind[5], source, uv);
     if (uLayerCount > 6) uv = layerWarp(uLayerMask6, uLayerWind[6], source, uv);
     if (uLayerCount > 7) uv = layerWarp(uLayerMask7, uLayerWind[7], source, uv);
-    if (uWind > 0.0) {
-        float weight = texture(uMask, uv).r;
-        float phase = TAU * uPhase;
-        vec2 wave = vec2(sin(phase + TAU * uv.y), 0.25 * sin(phase - TAU * uv.x));
-        uv = clamp(uv + weight * uWind * wave, 0.5 * uTexel, vec2(1.0) - 0.5 * uTexel);
-    }
     vec3 rgb = texture(uPhoto, uv).rgb;
     // Identity path deliberately bypasses transfer functions and grading.
     bool extended = any(notEqual(uGrade, vec4(1.0, 0.0, 0.0, 0.0)));
