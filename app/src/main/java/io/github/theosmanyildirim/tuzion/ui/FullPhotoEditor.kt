@@ -228,8 +228,9 @@ internal fun FullPhotoEditor(item: LocalItem, photo: Bitmap?, loading: Boolean,
     // Keep the portrait layout and editing state unchanged.
     BoxWithConstraints(Modifier.fillMaxSize()) {
         if (maxWidth > maxHeight * 1.5f && maxWidth >= 500.dp) {
+            val railWidth = minOf(280.dp, maxWidth * .37f)
             Row(Modifier.fillMaxSize()) {
-                Column(Modifier.width(minOf(280.dp, maxWidth * .37f)).fillMaxHeight()
+                Column(Modifier.width(railWidth).fillMaxHeight()
                     .verticalScroll(rememberScrollState())) {
                     header()
                     modes()
