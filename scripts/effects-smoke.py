@@ -108,14 +108,20 @@ for _ in range(8):
 else:
     raise AssertionError("Effect editor did not reopen")
 click(scroll_find("Dust","select-dust"))
-slider("Particle count",.99,"dust-count")
-assert int(prefs("effects-draft-dust")["draft_fx_dust_count"])>150
+slider("Particle count",.85,"dust-count")
+shot("effects-dust-count-selected")
+count_prefs=prefs("effects-draft-dust")
+assert int(count_prefs["draft_fx_dust_count"])>150, count_prefs
 click(scroll_find("Parameter: Particle count","dust-parameter"))
 tap(["Particle radius"],"dust-radius-option",PACKAGE)
-slider("Particle radius",.98,"dust-radius")
+slider("Particle radius",.85,"dust-radius")
+radius_prefs=prefs("effects-draft-radius")
+assert float(radius_prefs["draft_fx_dust_radius"])>=9, radius_prefs
 click(scroll_find("Parameter: Particle radius","dust-parameter-radius"))
 tap(["Particle opacity"],"dust-opacity-option",PACKAGE)
-slider("Particle opacity",.98,"dust-opacity")
+slider("Particle opacity",.85,"dust-opacity")
+opacity_prefs=prefs("effects-draft-opacity")
+assert float(opacity_prefs["draft_fx_dust_opacity"])>.7, opacity_prefs
 b=preview_bounds("gpu-dust")
 shot("effects-dust-a")
 time.sleep(1.1)
