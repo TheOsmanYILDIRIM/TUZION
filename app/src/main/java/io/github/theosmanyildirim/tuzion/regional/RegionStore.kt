@@ -63,6 +63,7 @@ class RegionStore(privateFiles: File, private val quotaBytes: Long = 128L * 1024
             safe(f)
             count++
             require(count < MAX_FILES)
+            if (f.isDirectory) require(f.parentFile == root) { "Unexpected nested regional directory" }
             if (f.isFile) {
                 bytes += f.length()
                 require(count < MAX_FILES && bytes <= quotaBytes)
@@ -103,6 +104,10 @@ class RegionStore(privateFiles: File, private val quotaBytes: Long = 128L * 1024
         }
         return bytes.toByteArray().also { require(it.size <= MANIFEST_MAX) }
     }
+    private fun snapshotId(data: ByteArray): String {
+        val digest = ByteBuffer.wrap(MessageDigest.getInstance("SHA-256").digest(data))
+        return UUID(digest.long,digest.long).toString()
+    }
     private fun prepare(project: RegionProject): RegionSnapshotRef {
         val k = key(project.sourceId)
         val d = dir(k)
@@ -113,8 +118,7 @@ class RegionStore(privateFiles: File, private val quotaBytes: Long = 128L * 1024
         }
         val data = manifest(project,digests)
         // Deduplicate unchanged manifests; atomic() verifies exact bytes on any ID collision.
-        val digest = ByteBuffer.wrap(MessageDigest.getInstance("SHA-256").digest(data))
-        val ref = RegionSnapshotRef(k,UUID(digest.long,digest.long).toString())
+        val ref = RegionSnapshotRef(k,snapshotId(data))
         atomic(File(d,"snapshot-"+ref.snapshotId+".bin"),data,false)
         return ref
     }
@@ -168,7 +172,9 @@ class RegionStore(privateFiles: File, private val quotaBytes: Long = 128L * 1024
     private fun load(sourceId: String, ref: RegionSnapshotRef): RegionProject {
         require(key(sourceId) == ref.sourceKey)
         val d = dir(ref.sourceKey)
-        val input = DataInputStream(ByteArrayInputStream(read(File(d,"snapshot-"+ref.snapshotId+".bin"),MANIFEST_MAX)))
+        val data = read(File(d,"snapshot-"+ref.snapshotId+".bin"),MANIFEST_MAX)
+        require(snapshotId(data) == ref.snapshotId) { "Snapshot digest mismatch" }
+        val input = DataInputStream(ByteArrayInputStream(data))
         require(input.readInt() == 0x54555a52 && input.readInt() == 1 && input.readUTF() == ref.sourceKey)
         val w = input.readInt(); val h = input.readInt()
         val (mw,mh) = maskDimensions(w,h)

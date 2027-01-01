@@ -131,6 +131,13 @@ class RegionCoreTest {
             RegionStore(root,1).saveDraft(p)
         }
         assertEquals(p.layers,store.loadActive(p.sourceId)!!.layers)
+        val manifest=File(File(File(root,"tuzion_regions_v1"),ref.sourceKey),"snapshot-"+ref.snapshotId+".bin")
+        val original=manifest.readBytes()
+        val altered=original.copyOf(); altered[altered.lastIndex]=(altered.last().toInt() xor 1).toByte()
+        manifest.writeBytes(altered)
+        assertThrows(Exception::class.java) { store.loadActive(p.sourceId) }
+        manifest.writeBytes(original)
+        assertEquals(p.layers,store.loadActive(p.sourceId)!!.layers)
         val file=File(File(File(root,"tuzion_regions_v1"),ref.sourceKey),"mask-"+p.layers[0].mask.revision+".png")
         file.writeBytes(byteArrayOf(0))
         assertThrows(Exception::class.java) { store.loadActive(p.sourceId) }
