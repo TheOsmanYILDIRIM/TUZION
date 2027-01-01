@@ -90,12 +90,23 @@ assert mean(bright_home)>mean(base_home)+8,(mean(base_home),mean(bright_home))
 adb("shell","am","start","-W","-n",PACKAGE+"/.MainActivity")
 time.sleep(2)
 # Activity recreation may collapse the editor. Reopen only if needed.
-doc=dump("return-effects")
-if not any(n.get("text")=="Close" for n in doc.iter("node")):
-    try:
-        click(scroll_find("Edit effects","reopen-effects",attempts=3))
-    except AssertionError:
-        pass
+# Start from top after returning from home, then find the real editor header.
+adb("shell","input","swipe","320","400","320","1200","250")
+time.sleep(.6)
+for _ in range(8):
+    doc=dump("return-effects")
+    labels={n.get("text") for n in doc.iter("node") if n.get("package")==PACKAGE}
+    if "Close effects" in labels:
+        break
+    if "Edit effects" in labels:
+        click(scroll_find("Edit effects","reopen-effects",attempts=1))
+        break
+    if "Dust" in labels:
+        break
+    adb("shell","input","swipe","320","1050","320","640","350")
+    time.sleep(.6)
+else:
+    raise AssertionError("Effect editor did not reopen")
 click(scroll_find("Dust","select-dust"))
 slider("Particle count",.99,"dust-count")
 assert int(prefs("effects-draft-dust")["draft_fx_dust_count"])>150
