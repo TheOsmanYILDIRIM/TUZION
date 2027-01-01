@@ -32,7 +32,7 @@
     <string name="regional_period">Period (s)</string>
     <string name="regional_count">Particle count</string>
     <string name="regional_opacity">Opacity</string>
-    <string name="regional_particle_radius">Particle radius</string>
+    <string name="regional_particle_radius">Particle radius (px at 1080 short edge)</string>
     <string name="regional_speed">Speed (UV/s)</string>
     <string name="regional_lifetime">Lifetime (s)</string>
     <string name="regional_eyedropper">Sample source color</string>
@@ -40,4 +40,27 @@
     <string name="regional_brush_softness">Brush softness</string>
     <string name="regional_edge_softness">Edge softness</string>
     <string name="regional_spread">Spread</string>
+    <string name="regional_effect_selected">Effect: %1$s</string>
+    <string name="regional_effect_wind">Wind</string>
+    <string name="regional_effect_breath">Breathing</string>
+    <string name="regional_effect_sway">Sway</string>
+    <string name="regional_effect_ripple">Water ripple</string>
+    <string name="regional_effect_dust">Dust</string>
+    <string name="regional_effect_pollen">Pollen</string>
+    <string name="regional_effect_firefly">Fireflies</string>
+    <string name="regional_effect_rain">Rain</string>
+    <string name="regional_effect_snow">Snow</string>
+    <string name="regional_effect_preset_hint">Changing style sets its initial effect values. Your mask and other layers stay unchanged.</string>
+    <string name="regional_breath_horizontal">Horizontal expansion ratio</string>
+    <string name="regional_motion_frequency">Ripples per source short side</string>
+    <string name="regional_auto_pivot">Automatic pivot (painted center)</string>
+    <string name="regional_pivot_x">Pivot X (source width)</string>
+    <string name="regional_pivot_y">Pivot Y (source height)</string>
+    <string name="regional_pivot_marker">Pivot marker</string>
+    <string name="regional_particle_spread">Particle sideways spread</string>
+    <string name="regional_particle_turbulence">Particle turbulence (0–1)</string>
+    <string name="regional_particle_gravity">Particle gravity (UV/s²)</string>
+    <string name="regional_particle_stretch">Particle aspect stretch (×)</string>
+    <string name="regional_move_up">Move earlier</string>
+    <string name="regional_move_down">Move later</string>
 </resources>

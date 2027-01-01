@@ -111,7 +111,17 @@ class RegionFalloffTest {
         assertEquals(ref,store.prepareActive(reopened))
         val layer=old.layers[0]
         val changed=old.replace(layer.copy(params=layer.params.copy(edgeSoftness=.03f,spread=.1f)))
+        // Construct the v2 fixture independently: old one-layer v1 bytes with version
+        // replaced and the original two v2 floats appended. Load before saving.
+        val expectedV2=ByteBuffer.allocate(bytes.size+8).put(bytes).putFloat(.03f).putFloat(.1f).array()
+        ByteBuffer.wrap(expectedV2).putInt(4,2)
+        val v2Hash=ByteBuffer.wrap(digest(expectedV2))
+        val v2Ref=RegionSnapshotRef(key,UUID(v2Hash.long,v2Hash.long).toString())
+        val v2File=File(dir,"snapshot-"+v2Ref.snapshotId+".bin").apply{writeBytes(expectedV2)}
+        assertEquals(changed.layers,store.loadSnapshot(old.sourceId,v2Ref).layers)
         val draft=store.saveDraft(changed)
+        assertEquals(v2Ref,draft)
+        assertArrayEquals(expectedV2,v2File.readBytes())
         assertNotEquals(ref,draft)
         assertEquals(2,version(File(dir,"snapshot-"+draft.snapshotId+".bin").readBytes()))
         assertEquals(changed.layers,RegionStore(root).loadDraft(old.sourceId)!!.layers)

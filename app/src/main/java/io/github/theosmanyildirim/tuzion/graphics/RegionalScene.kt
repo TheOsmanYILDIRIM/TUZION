@@ -4,19 +4,43 @@ private fun finiteRange(v: Float, lo: Float, hi: Float) {
     require(v.isFinite() && v in lo..hi)
 }
 
+/** Explicit stable codes: persist code, never enum ordinal. New entries must not reuse codes. */
+enum class RegionalMotionKind(val code: Int) {
+    WIND(0), BREATH(1), SWAY(2), RIPPLE(3);
+    companion object {
+        fun fromCode(code: Int): RegionalMotionKind? = entries.firstOrNull { it.code == code }
+    }
+}
+enum class RegionalParticleKind(val code: Int) {
+    DUST(0), POLLEN(1), FIREFLY(2), RAIN(3), SNOW(4);
+    companion object {
+        fun fromCode(code: Int): RegionalParticleKind? = entries.firstOrNull { it.code == code }
+    }
+}
+
 data class RegionalMotion(
     val directionX: Float = 1f,
     val directionY: Float = 0f,
     val amplitude: Float = 0f,
     val periodSeconds: Float = 4f,
+    val kind: RegionalMotionKind = RegionalMotionKind.WIND,
+    val pivotX: Float = .5f,
+    val pivotY: Float = .5f,
+    val frequency: Float = 4f,
+    val horizontalRatio: Float = .65f,
 ) {
     init {
         finiteRange(directionX, -1f, 1f)
         finiteRange(directionY, -1f, 1f)
         finiteRange(amplitude, 0f, .02f)
         finiteRange(periodSeconds, 1f, 16f)
+        finiteRange(pivotX, 0f, 1f)
+        finiteRange(pivotY, 0f, 1f)
+        finiteRange(frequency, 1f, 12f)
+        finiteRange(horizontalRatio, 0f, 1f)
     }
-    val enabled: Boolean get() = amplitude > 0f && (directionX != 0f || directionY != 0f)
+    val enabled: Boolean get() = amplitude > 0f &&
+        (kind != RegionalMotionKind.WIND || directionX != 0f || directionY != 0f)
     val periodNanos: Long get() = (periodSeconds.toDouble() * 1_000_000_000L).toLong()
 }
 
@@ -30,6 +54,11 @@ data class RegionalEmitter(
     val radius: Float = 3f,
     val colorArgb: Int = 0xffe6c69c.toInt(),
     val seed: Int = 0,
+    val kind: RegionalParticleKind = RegionalParticleKind.DUST,
+    val spread: Float = .7f,
+    val turbulence: Float = .08f,
+    val gravity: Float = 0f,
+    val stretch: Float = 1f,
 ) {
     init {
         finiteRange(directionX, -1f, 1f)
@@ -39,6 +68,10 @@ data class RegionalEmitter(
         require(count in 0..256)
         finiteRange(opacity, 0f, 1f)
         finiteRange(radius, 1f, 12f)
+        finiteRange(spread, 0f, 2f)
+        finiteRange(turbulence, 0f, 1f)
+        finiteRange(gravity, -.2f, .2f)
+        finiteRange(stretch, 1f, 12f)
     }
     val enabled: Boolean get() = count > 0 && opacity > 0f && (colorArgb ushr 24) > 0
     val periodNanos: Long get() = (lifetimeSeconds.toDouble() * 1_000_000_000L).toLong()

@@ -1,5 +1,7 @@
 package io.github.theosmanyildirim.tuzion.regional
 
+import io.github.theosmanyildirim.tuzion.graphics.RegionalMotionKind
+import io.github.theosmanyildirim.tuzion.graphics.RegionalParticleKind
 import java.io.*
 import java.nio.file.Files
 import java.nio.file.StandardCopyOption
@@ -91,7 +93,11 @@ class RegionStore(privateFiles: File, private val quotaBytes: Long = 128L * 1024
         val bytes = ByteArrayOutputStream()
         DataOutputStream(bytes).use { out ->
             // Exact v1 encoding for identity settings preserves existing content-derived tokens.
-            val version = if (project.layers.any { it.params.edgeSoftness != 0f || it.params.spread != 0f }) 2 else 1
+            val version = when {
+                project.layers.any { it.params.needsV3 } -> 3
+                project.layers.any { it.params.edgeSoftness != 0f || it.params.spread != 0f } -> 2
+                else -> 1
+            }
             out.writeInt(0x54555a52); out.writeInt(version)
             out.writeUTF(key(project.sourceId)); out.writeInt(project.sourceWidth); out.writeInt(project.sourceHeight)
             out.writeInt(project.layers.size)
@@ -102,7 +108,15 @@ class RegionStore(privateFiles: File, private val quotaBytes: Long = 128L * 1024
                 out.writeFloat(p.directionX); out.writeFloat(p.directionY); out.writeFloat(p.amplitude); out.writeFloat(p.periodSeconds)
                 out.writeInt(p.count); out.writeFloat(p.opacity); out.writeFloat(p.radius); out.writeFloat(p.speed)
                 out.writeFloat(p.lifetimeSeconds); out.writeInt(p.colorArgb); out.writeInt(p.seed)
-                if (version == 2) { out.writeFloat(p.edgeSoftness); out.writeFloat(p.spread) }
+                if (version >= 2) { out.writeFloat(p.edgeSoftness); out.writeFloat(p.spread) }
+                if (version >= 3) {
+                    out.writeInt(p.motionKind.code); out.writeBoolean(p.pivotAuto)
+                    out.writeFloat(p.pivotX); out.writeFloat(p.pivotY)
+                    out.writeFloat(p.motionFrequency); out.writeFloat(p.breathHorizontal)
+                    out.writeInt(p.particleKind.code)
+                    out.writeFloat(p.particleSpread); out.writeFloat(p.particleTurbulence)
+                    out.writeFloat(p.particleGravity); out.writeFloat(p.particleStretch)
+                }
             }
         }
         return bytes.toByteArray().also { require(it.size <= MANIFEST_MAX) }
@@ -180,7 +194,7 @@ class RegionStore(privateFiles: File, private val quotaBytes: Long = 128L * 1024
         val input = DataInputStream(ByteArrayInputStream(data))
         require(input.readInt() == 0x54555a52)
         val version = input.readInt()
-        require(version in 1..2 && input.readUTF() == ref.sourceKey)
+        require(version in 1..3 && input.readUTF() == ref.sourceKey)
         val w = input.readInt(); val h = input.readInt()
         val (mw,mh) = maskDimensions(w,h)
         val n = input.readInt(); require(n in 0..MAX_REGIONS)
@@ -190,9 +204,21 @@ class RegionStore(privateFiles: File, private val quotaBytes: Long = 128L * 1024
             val enabled = input.readBoolean()
             val revision = input.readUTF(); require(validId(revision))
             val digest = input.readUTF(); require(digest.matches(Regex("[0-9a-f]{64}")))
-            val params = RegionParams(input.readFloat(),input.readFloat(),input.readFloat(),input.readFloat(),
+            val base = RegionParams(input.readFloat(),input.readFloat(),input.readFloat(),input.readFloat(),
                 input.readInt(),input.readFloat(),input.readFloat(),input.readFloat(),input.readFloat(),input.readInt(),input.readInt(),
-                if (version == 2) input.readFloat() else 0f, if (version == 2) input.readFloat() else 0f)
+                if (version >= 2) input.readFloat() else 0f, if (version >= 2) input.readFloat() else 0f)
+            val params = if (version >= 3) {
+                val motionKind = requireNotNull(RegionalMotionKind.fromCode(input.readInt())) { "Unknown motion kind" }
+                val auto = input.readUnsignedByte()
+                require(auto in 0..1) { "Invalid auto pivot flag" }
+                val px = input.readFloat(); val py = input.readFloat()
+                val frequency = input.readFloat(); val horizontal = input.readFloat()
+                val particleKind = requireNotNull(RegionalParticleKind.fromCode(input.readInt())) { "Unknown particle kind" }
+                base.copy(motionKind = motionKind, pivotAuto = auto == 1, pivotX = px, pivotY = py,
+                    motionFrequency = frequency, breathHorizontal = horizontal, particleKind = particleKind,
+                    particleSpread = input.readFloat(), particleTurbulence = input.readFloat(),
+                    particleGravity = input.readFloat(), particleStretch = input.readFloat())
+            } else base
             val bytes = read(File(d,"mask-$revision.png"),MaskPng.MAX_BYTES)
             require(sha256(bytes) == digest)
             val mask = MaskPng.decode(bytes,revision)

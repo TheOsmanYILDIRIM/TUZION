@@ -86,7 +86,7 @@ jobs:
           "$tools_dir/avdmanager" list avd | tee smoke-output/avds.txt
           test -f "$ANDROID_AVD_HOME/tuzion-review.avd/config.ini"
       - name: Install required pixel comparison utility
-        if: inputs.suite == 'unified' || inputs.suite == 'preview' || inputs.suite == 'regional' || inputs.suite == 'effects'
+        if: inputs.suite == 'unified' || inputs.suite == 'preview' || inputs.suite == 'catalog' || inputs.suite == 'regional' || inputs.suite == 'effects'
         run: |
           sudo apt-get update
           sudo apt-get install -y imagemagick
@@ -167,6 +167,7 @@ jobs:
             regional) python3 scripts/regional-smoke.py ;;
             unified) python3 scripts/unified-editor-smoke.py ;;
             preview) python3 scripts/live-preview-smoke.py ;;
+            catalog) python3 scripts/live-preview-smoke.py --catalog ;;
             foundation) ;;
             *) echo "Unknown smoke suite" >&2; exit 1 ;;
           esac

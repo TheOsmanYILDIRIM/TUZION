@@ -52,16 +52,25 @@ data class RegionRenderInput(
     val animationActive: Boolean = renderLayers.any { it.scene.enabled && !it.mask.isEmpty }
 }
 
+/** Map scene only; raw immutable masks and falloff upload keys remain independent. */
+internal fun RegionLayer.rendererScene(): RegionalLayerScene {
+    val p = params
+    return when (type) {
+        RegionType.MOTION -> {
+            val pivot = motionPivot()
+            RegionalLayerScene(id, motion = RegionalMotion(p.directionX, p.directionY, p.amplitude, p.periodSeconds,
+                p.motionKind, pivot.x, pivot.y, p.motionFrequency, p.breathHorizontal))
+        }
+        RegionType.EMITTER -> RegionalLayerScene(id, emitter = RegionalEmitter(p.directionX, p.directionY, p.speed,
+            p.lifetimeSeconds, p.count, p.opacity, p.radius, p.colorArgb, p.seed,
+            p.particleKind, p.particleSpread, p.particleTurbulence, p.particleGravity, p.particleStretch))
+    }
+}
+
 fun RegionProject.toRenderInput(): RegionRenderInput {
-    fun motion(p: RegionParams) = RegionalMotion(p.directionX, p.directionY, p.amplitude, p.periodSeconds)
-    fun emitter(p: RegionParams) = RegionalEmitter(p.directionX, p.directionY, p.speed,
-        p.lifetimeSeconds, p.count, p.opacity, p.radius, p.colorArgb, p.seed)
     val active = layers.mapNotNull { layer ->
         if (!layer.enabled || layer.mask.isEmpty) null else {
-            val scene = when (layer.type) {
-                RegionType.MOTION -> RegionalLayerScene(layer.id, motion = motion(layer.params))
-                RegionType.EMITTER -> RegionalLayerScene(layer.id, emitter = emitter(layer.params))
-            }
+            val scene = layer.rendererScene()
             if (scene.enabled) RegionRenderLayer(scene, layer.mask, layer.params.edgeSoftness, layer.params.spread) else null
         }
     }
