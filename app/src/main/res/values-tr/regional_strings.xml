@@ -32,7 +32,7 @@
     <string name="regional_period">Periyot (sn)</string>
     <string name="regional_count">Parçacık sayısı</string>
     <string name="regional_opacity">Opaklık</string>
-    <string name="regional_particle_radius">Parçacık yarıçapı</string>
+    <string name="regional_particle_radius">Parçacık yarıçapı (1080 kısa kenarda px)</string>
     <string name="regional_speed">Hız (UV/sn)</string>
     <string name="regional_lifetime">Yaşam süresi (sn)</string>
     <string name="regional_eyedropper">Kaynaktan renk al</string>
@@ -40,4 +40,27 @@
     <string name="regional_brush_softness">Fırça yumuşaklığı</string>
     <string name="regional_edge_softness">Kenar yumuşaklığı</string>
     <string name="regional_spread">Yayılma</string>
+    <string name="regional_effect_selected">Efekt: %1$s</string>
+    <string name="regional_effect_wind">Rüzgâr</string>
+    <string name="regional_effect_breath">Nefes alma</string>
+    <string name="regional_effect_sway">Sallanma</string>
+    <string name="regional_effect_ripple">Su dalgası</string>
+    <string name="regional_effect_dust">Toz</string>
+    <string name="regional_effect_pollen">Polen</string>
+    <string name="regional_effect_firefly">Ateş böcekleri</string>
+    <string name="regional_effect_rain">Yağmur</string>
+    <string name="regional_effect_snow">Kar</string>
+    <string name="regional_effect_preset_hint">Efekt türünü değiştirmek başlangıç ayarlarını uygular. Maskeniz ve diğer katmanlar değişmez.</string>
+    <string name="regional_breath_horizontal">Yatay genişleme oranı</string>
+    <string name="regional_motion_frequency">Kaynak kısa kenarı başına dalga</string>
+    <string name="regional_auto_pivot">Otomatik merkez (boyanan alan)</string>
+    <string name="regional_pivot_x">Merkez X (kaynak genişliği)</string>
+    <string name="regional_pivot_y">Merkez Y (kaynak yüksekliği)</string>
+    <string name="regional_pivot_marker">Merkez işareti</string>
+    <string name="regional_particle_spread">Parçacık yana dağılımı</string>
+    <string name="regional_particle_turbulence">Parçacık türbülansı (0–1)</string>
+    <string name="regional_particle_gravity">Parçacık yerçekimi (UV/sn²)</string>
+    <string name="regional_particle_stretch">Parçacık uzama oranı (×)</string>
+    <string name="regional_move_up">Öne taşı</string>
+    <string name="regional_move_down">Arkaya taşı</string>
 </resources>

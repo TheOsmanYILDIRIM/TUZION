@@ -35,6 +35,8 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import io.github.theosmanyildirim.tuzion.R
+import io.github.theosmanyildirim.tuzion.graphics.RegionalMotionKind
+import io.github.theosmanyildirim.tuzion.graphics.RegionalParticleKind
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -230,7 +232,18 @@ internal fun RegionalPaintOverlay(projection: CanvasProjection, layer: RegionLay
                     scale(v.image.w / maskImage.image.width, v.image.h / maskImage.image.height, Offset.Zero)
                 }) { drawImage(maskImage.image) }
             }
-            if (state.showMask && state.showArrow && layer != null && maskImage != null) {
+            if (state.showMask && state.showArrow && layer != null && layer.type == RegionType.MOTION &&
+                layer.params.motionKind != RegionalMotionKind.WIND) {
+                val p = v.point(layer.motionPivot())
+                val point = Offset(p.x,p.y)
+                val radius = 7.dp.toPx()
+                drawCircle(Color.Black,radius + 2.dp.toPx(),point,style=Stroke(3.dp.toPx()))
+                drawCircle(Color.White,radius,point,style=Stroke(2.dp.toPx()))
+                drawLine(Color.White,point-Offset(radius*1.5f,0f),point+Offset(radius*1.5f,0f),2.dp.toPx())
+                drawLine(Color.White,point-Offset(0f,radius*1.5f),point+Offset(0f,radius*1.5f),2.dp.toPx())
+            }
+            if (state.showMask && state.showArrow && layer != null && maskImage != null &&
+                (layer.type == RegionType.EMITTER || layer.params.motionKind == RegionalMotionKind.WIND)) {
                 val c = v.point(maskImage.center)
                 val start = Offset(c.x,c.y)
                 val direction = Offset(layer.params.directionX*v.image.w,layer.params.directionY*v.image.h)
@@ -286,6 +299,7 @@ internal fun RegionalEditor(project: RegionProject, type: RegionType, state: Reg
     val motion = type == RegionType.MOTION
     val name = stringResource(if (motion) R.string.regional_motion else R.string.regional_emitter)
     var expanded by remember { mutableStateOf(false) }
+    var effectExpanded by remember(selected?.id) { mutableStateOf(false) }
     val latest by rememberUpdatedState(project)
     val changed by rememberUpdatedState(onChange)
     fun update(transform: (RegionLayer) -> RegionLayer) {
@@ -314,6 +328,26 @@ internal fun RegionalEditor(project: RegionProject, type: RegionType, state: Reg
             }) { Text(stringResource(if (motion) R.string.regional_add_motion else R.string.regional_add_emitter)) }
         }
         if (selected != null) {
+            val selectedKindLabel = if (motion) motionKindLabel(selected.params.motionKind) else particleKindLabel(selected.params.particleKind)
+            Box(Modifier.fillMaxWidth()) {
+                OutlinedButton(enabled = allowed, onClick = { effectExpanded = true }, modifier = Modifier.fillMaxWidth()) {
+                    Text(stringResource(R.string.regional_effect_selected, stringResource(selectedKindLabel)))
+                }
+                DropdownMenu(expanded = effectExpanded, onDismissRequest = { effectExpanded = false }) {
+                    if (motion) RegionalMotionKind.entries.forEach { kind ->
+                        DropdownMenuItem(text = { Text(stringResource(motionKindLabel(kind))) }, onClick = {
+                            effectExpanded = false
+                            if (kind != selected.params.motionKind) update { it.copy(params = it.params.motionPreset(kind)) }
+                        })
+                    } else RegionalParticleKind.entries.forEach { kind ->
+                        DropdownMenuItem(text = { Text(stringResource(particleKindLabel(kind))) }, onClick = {
+                            effectExpanded = false
+                            if (kind != selected.params.particleKind) update { it.copy(params = it.params.particlePreset(kind)) }
+                        })
+                    }
+                }
+            }
+            Text(stringResource(R.string.regional_effect_preset_hint), style = MaterialTheme.typography.labelSmall)
             Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                 FilterChip(state.brush.erase, { state.brush = state.brush.copy(erase = !state.brush.erase); state.eyedrop = false },
@@ -340,32 +374,75 @@ internal fun RegionalEditor(project: RegionProject, type: RegionType, state: Reg
             RegionSlider(R.string.regional_spread,p.spread,0f..MAX_REGION_FALLOFF,allowed,percent=true) {
                 update { l -> l.copy(params=l.params.copy(spread=it)) }
             }
-            val angle = atan2(p.directionY,p.directionX)*180f/PI.toFloat()
-            RegionSlider(R.string.regional_direction,angle,-180f..180f,allowed) {
-                val rad=it*PI.toFloat()/180f
-                update { l -> l.copy(params=l.params.copy(directionX=cos(rad),directionY=sin(rad))) }
+            if (!motion || p.motionKind == RegionalMotionKind.WIND) {
+                val angle = atan2(p.directionY,p.directionX)*180f/PI.toFloat()
+                RegionSlider(R.string.regional_direction,angle,-180f..180f,allowed) {
+                    val rad=it*PI.toFloat()/180f
+                    update { l -> l.copy(params=l.params.copy(directionX=cos(rad),directionY=sin(rad))) }
+                }
             }
             if (motion) {
                 RegionSlider(R.string.regional_amplitude,p.amplitude,0f.. .02f,allowed) { update { l -> l.copy(params=l.params.copy(amplitude=it)) } }
                 RegionSlider(R.string.regional_period,p.periodSeconds,1f..16f,allowed) { update { l -> l.copy(params=l.params.copy(periodSeconds=it)) } }
+                if (p.motionKind == RegionalMotionKind.BREATH)
+                    RegionSlider(R.string.regional_breath_horizontal,p.breathHorizontal,0f..1f,allowed,percent=true) {
+                        update { l -> l.copy(params=l.params.copy(breathHorizontal=it)) }
+                    }
+                if (p.motionKind == RegionalMotionKind.RIPPLE)
+                    RegionSlider(R.string.regional_motion_frequency,p.motionFrequency,1f..12f,allowed) {
+                        update { l -> l.copy(params=l.params.copy(motionFrequency=it)) }
+                    }
+                if (p.motionKind != RegionalMotionKind.WIND) {
+                    val pivotLabel = stringResource(R.string.regional_auto_pivot)
+                    Row(verticalAlignment=Alignment.CenterVertically) {
+                        Switch(p.pivotAuto,{ auto -> update { l ->
+                            val pivot = l.motionPivot()
+                            l.copy(params=l.params.copy(pivotAuto=auto,pivotX=if(auto) l.params.pivotX else pivot.x,
+                                pivotY=if(auto) l.params.pivotY else pivot.y))
+                        } },enabled=allowed,modifier=Modifier.semantics { contentDescription = pivotLabel })
+                        Text(stringResource(R.string.regional_auto_pivot))
+                    }
+                    if (!p.pivotAuto) {
+                        RegionSlider(R.string.regional_pivot_x,p.pivotX,0f..1f,allowed,percent=true) {
+                            update { l -> l.copy(params=l.params.copy(pivotX=it)) }
+                        }
+                        RegionSlider(R.string.regional_pivot_y,p.pivotY,0f..1f,allowed,percent=true) {
+                            update { l -> l.copy(params=l.params.copy(pivotY=it)) }
+                        }
+                    }
+                }
             } else {
                 RegionSlider(R.string.regional_count,p.count.toFloat(),0f..256f,allowed) { update { l -> l.copy(params=l.params.copy(count=it.roundToInt())) } }
-                RegionSlider(R.string.regional_opacity,p.opacity,0f..1f,allowed) { update { l -> l.copy(params=l.params.copy(opacity=it)) } }
+                RegionSlider(R.string.regional_opacity,p.opacity,0f..1f,allowed,percent=true) { update { l -> l.copy(params=l.params.copy(opacity=it)) } }
+                RegionSlider(R.string.regional_speed,p.speed,0f.. .2f,allowed) { update { l -> l.copy(params=l.params.copy(speed=it)) } }
+                RegionSlider(R.string.regional_lifetime,p.lifetimeSeconds,.25f..16f,allowed) { update { l -> l.copy(params=l.params.copy(lifetimeSeconds=it)) } }
+                RegionSlider(R.string.regional_particle_radius,p.radius,1f..12f,allowed) { update { l -> l.copy(params=l.params.copy(radius=it)) } }
+                Row(verticalAlignment=Alignment.CenterVertically) {
+                    Box(Modifier.size(24.dp).background(Color(p.colorArgb)))
+                    FilterChip(state.eyedrop,{state.eyedrop=!state.eyedrop},label={Text(stringResource(R.string.regional_eyedropper))},enabled=allowed)
+                }
             }
             TextButton(enabled=allowed,onClick={state.advanced=!state.advanced}) {
                 Text(stringResource(R.string.advanced_settings))
             }
             if (state.advanced) {
                 Row(verticalAlignment=Alignment.CenterVertically) {
-                    Switch(state.showArrow,{state.showArrow=it},enabled=allowed); Text(stringResource(R.string.regional_arrow))
+                    Switch(state.showArrow,{state.showArrow=it},enabled=allowed)
+                    Text(stringResource(if(motion && p.motionKind != RegionalMotionKind.WIND) R.string.regional_pivot_marker else R.string.regional_arrow))
                 }
                 if (!motion) {
-                    RegionSlider(R.string.regional_particle_radius,p.radius,1f..12f,allowed) { update { l -> l.copy(params=l.params.copy(radius=it)) } }
-                    RegionSlider(R.string.regional_speed,p.speed,0f.. .2f,allowed) { update { l -> l.copy(params=l.params.copy(speed=it)) } }
-                    RegionSlider(R.string.regional_lifetime,p.lifetimeSeconds,.25f..16f,allowed) { update { l -> l.copy(params=l.params.copy(lifetimeSeconds=it)) } }
-                    Row(verticalAlignment=Alignment.CenterVertically) {
-                        Box(Modifier.size(24.dp).background(Color(p.colorArgb)))
-                        FilterChip(state.eyedrop,{state.eyedrop=!state.eyedrop},label={Text(stringResource(R.string.regional_eyedropper))},enabled=allowed)
+                    RegionSlider(R.string.regional_particle_spread,p.particleSpread,0f..2f,allowed) { update { l -> l.copy(params=l.params.copy(particleSpread=it)) } }
+                    RegionSlider(R.string.regional_particle_turbulence,p.particleTurbulence,0f..1f,allowed) { update { l -> l.copy(params=l.params.copy(particleTurbulence=it)) } }
+                    RegionSlider(R.string.regional_particle_gravity,p.particleGravity,-.2f.. .2f,allowed) { update { l -> l.copy(params=l.params.copy(particleGravity=it)) } }
+                    RegionSlider(R.string.regional_particle_stretch,p.particleStretch,1f..12f,allowed) { update { l -> l.copy(params=l.params.copy(particleStretch=it)) } }
+                }
+                val position = matching.indexOfFirst { it.id == selected.id }
+                Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState())) {
+                    TextButton(enabled=allowed && position>0,onClick={changed(latest.moveWithinType(selected.id,-1))}) {
+                        Text(stringResource(R.string.regional_move_up))
+                    }
+                    TextButton(enabled=allowed && position>=0 && position<matching.lastIndex,onClick={changed(latest.moveWithinType(selected.id,1))}) {
+                        Text(stringResource(R.string.regional_move_down))
                     }
                 }
                 var rename by remember(selected.id,selected.name) { mutableStateOf(selected.name) }
@@ -403,4 +480,18 @@ private fun RegionSlider(label: Int,value: Float,range: ClosedFloatingPointRange
     Slider(value,{ next -> onChange(if (percent) ((next*100).roundToInt()/100f)
         .coerceIn(range.start,range.endInclusive) else next) },valueRange=range,enabled=enabled,
         modifier=Modifier.semantics { contentDescription = name })
+}
+
+private fun motionKindLabel(kind: RegionalMotionKind): Int = when (kind) {
+    RegionalMotionKind.WIND -> R.string.regional_effect_wind
+    RegionalMotionKind.BREATH -> R.string.regional_effect_breath
+    RegionalMotionKind.SWAY -> R.string.regional_effect_sway
+    RegionalMotionKind.RIPPLE -> R.string.regional_effect_ripple
+}
+private fun particleKindLabel(kind: RegionalParticleKind): Int = when (kind) {
+    RegionalParticleKind.DUST -> R.string.regional_effect_dust
+    RegionalParticleKind.POLLEN -> R.string.regional_effect_pollen
+    RegionalParticleKind.FIREFLY -> R.string.regional_effect_firefly
+    RegionalParticleKind.RAIN -> R.string.regional_effect_rain
+    RegionalParticleKind.SNOW -> R.string.regional_effect_snow
 }
