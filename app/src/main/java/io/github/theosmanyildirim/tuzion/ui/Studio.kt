@@ -4,6 +4,8 @@ import android.app.Activity
 import android.app.WallpaperManager
 import android.content.ComponentName
 import android.content.Intent
+import android.os.Build
+import androidx.compose.ui.platform.LocalConfiguration
 import android.graphics.Bitmap
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -78,7 +80,7 @@ internal fun Studio(resumeRevision: Int, onThemeChanged: (Boolean) -> Unit) {
     var busy by remember { mutableStateOf(false) }
     var activeRevision by remember { mutableIntStateOf(0) }
     var importRevision by remember { mutableIntStateOf(0) }
-    var confirm by remember { mutableStateOf<LocalItem?>(null) }
+    var pendingApplyUri by rememberSaveable { mutableStateOf<String?>(null) }
     val snack = remember { SnackbarHostState() }
     val scope = rememberCoroutineScope()
     val dark = theme == "dark" || (theme != "light" && isSystemInDarkTheme())
@@ -123,20 +125,76 @@ internal fun Studio(resumeRevision: Int, onThemeChanged: (Boolean) -> Unit) {
             })
         } catch (_: Exception) { notify(R.string.picker_unavailable) }
     }
-    val systemPreview: () -> Unit = {
-        try {
-            val component = ComponentName(context, "io.github.theosmanyildirim.tuzion.wallpaper.TuzionWallpaperService")
-            @Suppress("DEPRECATION")
-            context.packageManager.getServiceInfo(component, 0)
-            context.startActivity(Intent(WallpaperManager.ACTION_CHANGE_LIVE_WALLPAPER)
-                .putExtra(WallpaperManager.EXTRA_LIVE_WALLPAPER_COMPONENT, component))
-        } catch (_: Exception) { notify(R.string.service_unavailable) }
-        // No active selection writes here, including when the system chooser is cancelled.
+    val component = remember(context) {
+        ComponentName(context, "io.github.theosmanyildirim.tuzion.wallpaper.TuzionWallpaperService")
+    }
+    fun installed(): Boolean {
+        val manager = WallpaperManager.getInstance(context)
+        return runCatching {
+            manager.wallpaperInfo?.component == component ||
+                (Build.VERSION.SDK_INT >= 34 &&
+                    manager.getWallpaperInfo(WallpaperManager.FLAG_LOCK)?.component == component)
+        }.getOrDefault(false)
+    }
+    fun commitSelection(snapshot: LocalItem) {
+        scope.launch {
+            busy = true
+            try {
+                val ok = store.saveActive(snapshot)
+                activeRevision++
+                notify(if (ok) R.string.saved_active else R.string.save_failed)
+            } finally { busy = false }
+        }
+    }
+    val wallpaperPicker = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
+        val snapshot = items.firstOrNull { it.uri == pendingApplyUri }
+        pendingApplyUri = null
+        // Some OEM previews report CANCELED even after installing a new component.
+        // This chooser is launched only if our component was not already installed.
+        if (snapshot != null && (result.resultCode == Activity.RESULT_OK || installed())) {
+            commitSelection(snapshot)
+        } else if (snapshot != null) {
+            notify(R.string.apply_not_confirmed)
+        }
+    }
+    val applyWallpaper: (LocalItem) -> Unit = { snapshot ->
+        scope.launch {
+            busy = true
+            try {
+                if (!store.canRead(snapshot)) {
+                    notify(R.string.save_failed)
+                } else if (installed()) {
+                    // Existing wallpaper: one explicit tap changes the active scene, no system chooser.
+                    val ok = store.saveActive(snapshot)
+                    activeRevision++
+                    notify(if (ok) R.string.saved_active else R.string.save_failed)
+                } else {
+                    pendingApplyUri = snapshot.uri
+                    store.saveDraft(snapshot, items)
+                    wallpaperPicker.launch(Intent(WallpaperManager.ACTION_CHANGE_LIVE_WALLPAPER)
+                        .putExtra(WallpaperManager.EXTRA_LIVE_WALLPAPER_COMPONENT, component))
+                }
+            } catch (_: android.content.ActivityNotFoundException) {
+                pendingApplyUri = null
+                notify(R.string.service_unavailable)
+            } catch (_: SecurityException) {
+                pendingApplyUri = null
+                notify(R.string.service_unavailable)
+            } finally { busy = false }
+        }
     }
     MaterialTheme(colorScheme = if (dark) StudioTokens.dark else StudioTokens.light) {
         Scaffold(
             snackbarHost = { SnackbarHost(snack) },
             bottomBar = {
+                Column(Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.surface)) {
+                    if (page == Page.LIBRARY && item != null) {
+                        Button(onClick = { applyWallpaper(item) },
+                            enabled = !busy && pendingApplyUri == null,
+                            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp)) {
+                            Text(stringResource(R.string.apply_wallpaper))
+                        }
+                    }
                 NavigationBar(containerColor = MaterialTheme.colorScheme.surfaceVariant,
                     contentColor = MaterialTheme.colorScheme.onSurfaceVariant) {
                     Page.entries.forEach { destination ->
@@ -150,6 +208,7 @@ internal fun Studio(resumeRevision: Int, onThemeChanged: (Boolean) -> Unit) {
                                 unselectedIconColor = MaterialTheme.colorScheme.onSurfaceVariant,
                                 unselectedTextColor = MaterialTheme.colorScheme.onSurfaceVariant))
                     }
+                }
                 }
             }
         ) { insets ->
@@ -172,20 +231,29 @@ internal fun Studio(resumeRevision: Int, onThemeChanged: (Boolean) -> Unit) {
                                     verticalArrangement = Arrangement.spacedBy(StudioTokens.gap)) {
                                     Spacer(Modifier.height(8.dp))
                                     if (item != null) key(item.uri) {
-                                        Editor(item, resumeRevision, importRevision, store, active, busy, ::change,
-                                            { confirm = item }, systemPreview)
+                                        Editor(item, resumeRevision, importRevision, store, active, busy, ::change)
                                     } else EmptyLibrary()
                                     Spacer(Modifier.height(StudioTokens.gap))
                                 }
                             }
                         } else {
-                            Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(StudioTokens.inset),
-                                verticalArrangement = Arrangement.spacedBy(StudioTokens.gap)) {
-                                LibraryHeader(items.size, busy, openPicker)
-                                if (item != null) key(item.uri) {
-                                    Editor(item, resumeRevision, importRevision, store, active, busy, ::change,
-                                        { confirm = item }, systemPreview)
-                                } else EmptyLibrary()
+                            Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 10.dp),
+                                verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                                if (item == null) {
+                                    LibraryHeader(items.size, busy, openPicker)
+                                    EmptyLibrary()
+                                } else {
+                                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.SpaceBetween) {
+                                        Text(stringResource(R.string.nav_library), style = MaterialTheme.typography.titleLarge)
+                                        TextButton(onClick = openPicker, enabled = !busy) {
+                                            Text(stringResource(R.string.add_media))
+                                        }
+                                    }
+                                    key(item.uri) {
+                                        Editor(item, resumeRevision, importRevision, store, active, busy, ::change)
+                                    }
+                                }
                                 LibraryItems(items, selected, busy, ::change)
                             }
                         }
@@ -204,34 +272,11 @@ internal fun Studio(resumeRevision: Int, onThemeChanged: (Boolean) -> Unit) {
                                 ChoiceRow(stringResource(label), theme == value, true) { theme = value; store.setTheme(value) }
                             }
                         }
-                        Panel {
-                            Text(stringResource(R.string.privacy_title), style = MaterialTheme.typography.titleMedium)
-                            Text(stringResource(R.string.privacy_body))
-                            Text(stringResource(R.string.language_body))
-                        }
                     }
                 }
             }
         }
-        confirm?.let { snapshot ->
-            AlertDialog(onDismissRequest = { confirm = null },
-                title = { Text(stringResource(R.string.save_title)) },
-                text = { Text(stringResource(R.string.save_explanation)) },
-                confirmButton = {
-                    Button(enabled = !busy, onClick = {
-                        confirm = null
-                        scope.launch {
-                            busy = true
-                            try {
-                                val ok = store.saveActive(snapshot)
-                                activeRevision++
-                                notify(if (ok) R.string.saved_active else R.string.save_failed)
-                            } finally { busy = false }
-                        }
-                    }) { Text(stringResource(R.string.save_active)) }
-                },
-                dismissButton = { TextButton(onClick = { confirm = null }) { Text(stringResource(R.string.cancel)) } })
-        }
+
     }
 }
 
@@ -311,68 +356,137 @@ private fun LibraryItems(items: List<LocalItem>, selected: String?, busy: Boolea
 }
 
 @Composable
-private fun Editor(item: LocalItem, resumeRevision: Int, importRevision: Int, store: SelectionStore, active: Boolean, busy: Boolean,
-                   onChange: (LocalItem) -> Unit, save: () -> Unit, previewSystem: () -> Unit) {
+private fun Editor(item: LocalItem, resumeRevision: Int, importRevision: Int, store: SelectionStore,
+                   active: Boolean, busy: Boolean, onChange: (LocalItem) -> Unit) {
     var scrub by rememberSaveable { mutableFloatStateOf(0f) }
     var landscape by rememberSaveable { mutableStateOf(false) }
+    var testing by rememberSaveable { mutableStateOf(false) }
+    var advanced by rememberSaveable { mutableStateOf(false) }
+    val configuration = LocalConfiguration.current
+    val ratio = minOf(configuration.screenWidthDp, configuration.screenHeightDp).toFloat() /
+        maxOf(configuration.screenWidthDp, configuration.screenHeightDp).coerceAtLeast(1)
+    val aspect = if (landscape) 1f / ratio.coerceAtLeast(.3f) else ratio.coerceAtLeast(.3f)
     val preview by produceState<Preview>(Preview.Loading, item.uri, item.kind, resumeRevision, importRevision) {
         value = Preview.Loading
         val bitmap: Bitmap? = store.preview(item)
         value = if (bitmap == null) Preview.Missing else Preview.Ready(bitmap.asImageBitmap())
     }
-    Panel {
-        Text(itemName(item), style = MaterialTheme.typography.titleLarge, maxLines = 2, overflow = TextOverflow.Ellipsis)
-        Text(stringResource(if (item.kind == "video") R.string.video_still else R.string.photo_preview), style = MaterialTheme.typography.labelMedium)
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            FilterChip(selected = !landscape, onClick = { landscape = false }, label = { Text(stringResource(R.string.portrait)) })
-            FilterChip(selected = landscape, onClick = { landscape = true }, label = { Text(stringResource(R.string.landscape)) })
-        }
-        Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
-            val description = stringResource(R.string.crop_preview_description)
-            val frame = Modifier.widthIn(max = if (landscape) 380.dp else 184.dp)
-                .fillMaxWidth().aspectRatio(if (landscape) 16f / 9f else 9f / 16f)
-                .clip(RoundedCornerShape(16.dp)).background(MaterialTheme.colorScheme.surface)
-                .semantics { contentDescription = description }
-            Box(frame, contentAlignment = Alignment.Center) {
-                when (val p = preview) {
-                    Preview.Loading -> CircularProgressIndicator()
-                    Preview.Missing -> Text(stringResource(R.string.preview_missing), Modifier.padding(12.dp), style = MaterialTheme.typography.bodySmall)
-                    is Preview.Ready -> CropCanvas(p.bitmap, item, scrub)
+    val ready = preview as? Preview.Ready
+    val horizontal = ready?.bitmap?.let { it.width.toFloat() / it.height > aspect + .001f } == true
+    val vertical = ready?.bitmap?.let { it.width.toFloat() / it.height < aspect - .001f } == true
+    val chipColors = FilterChipDefaults.filterChipColors(
+        selectedContainerColor = MaterialTheme.colorScheme.primaryContainer,
+        selectedLabelColor = MaterialTheme.colorScheme.onPrimaryContainer)
+    Card(shape = RoundedCornerShape(20.dp),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant)) {
+        Column(Modifier.fillMaxWidth().padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Text(itemName(item), style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(stringResource(if (active) R.string.active_matches else if (item.kind == "video") R.string.video_still else R.string.photo_preview),
+                style = MaterialTheme.typography.labelMedium)
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                FilterChip(selected = !landscape, onClick = { landscape = false },
+                    colors = chipColors, label = { Text(stringResource(R.string.portrait)) })
+                FilterChip(selected = landscape, onClick = { landscape = true },
+                    colors = chipColors, label = { Text(stringResource(R.string.landscape)) })
+            }
+            when (val p = preview) {
+                Preview.Loading -> Box(Modifier.fillMaxWidth().height(96.dp), contentAlignment = Alignment.Center) { CircularProgressIndicator() }
+                Preview.Missing -> Text(stringResource(R.string.preview_missing), style = MaterialTheme.typography.bodySmall)
+                is Preview.Ready -> {
+                    if (!testing) {
+                        if (item.kind == "photo") {
+                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly,
+                                verticalAlignment = Alignment.Top) {
+                                FrameTile(p.bitmap, item, 0f, aspect, R.string.left_page)
+                                FrameTile(p.bitmap, item, 1f, aspect, R.string.right_page)
+                            }
+                            Panorama(p.bitmap, item, 0f, aspect, showLegend = false)
+                            if (horizontal) {
+                                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                                    Column(Modifier.weight(1f)) {
+                                        SliderControl(R.string.left_page, item.start,
+                                            { onChange(item.copy(start = minOf(it, item.end))) }, busy)
+                                    }
+                                    Column(Modifier.weight(1f)) {
+                                        SliderControl(R.string.right_page, item.end,
+                                            { onChange(item.copy(end = maxOf(it, item.start))) }, busy)
+                                    }
+                                }
+                            }
+                            if (vertical) SliderControl(R.string.vertical_anchor, item.y, { onChange(item.copy(y = it)) }, busy)
+                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                verticalAlignment = Alignment.CenterVertically) {
+                                TextButton(onClick = { onChange(item.copy(start = 0f, end = 1f, y = .5f)) },
+                                    enabled = !busy && horizontal, modifier = Modifier.weight(1f)) {
+                                    Text(stringResource(R.string.full_scroll))
+                                }
+                                TextButton(onClick = { onChange(item.copy(start = .5f, end = .5f, y = .5f)) },
+                                    enabled = !busy, modifier = Modifier.weight(1f)) {
+                                    Text(stringResource(R.string.reset_crop))
+                                }
+                            }
+                        } else {
+                            Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
+                                FrameTile(p.bitmap, item, 0f, aspect, R.string.video_still)
+                            }
+                            Text(stringResource(R.string.video_crop_later), style = MaterialTheme.typography.bodySmall)
+                            if (horizontal) {
+                                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                                    Column(Modifier.weight(1f)) {
+                                        SliderControl(R.string.left_page, item.start, { onChange(item.copy(start = minOf(it, item.end))) }, busy)
+                                    }
+                                    Column(Modifier.weight(1f)) {
+                                        SliderControl(R.string.right_page, item.end, { onChange(item.copy(end = maxOf(it, item.start))) }, busy)
+                                    }
+                                }
+                            }
+                            if (vertical) SliderControl(R.string.vertical_anchor, item.y, { onChange(item.copy(y = it)) }, busy)
+                        }
+                    } else {
+                        Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
+                            FrameTile(p.bitmap, item, scrub, aspect, R.string.scrub)
+                        }
+                        SliderControl(R.string.scrub, scrub, { scrub = it }, busy)
+                        Text(stringResource(R.string.crop_hint), style = MaterialTheme.typography.bodySmall)
+                    }
+                    if (horizontal && item.kind == "photo") {
+                        OutlinedButton(onClick = { testing = !testing; scrub = 0f }, modifier = Modifier.fillMaxWidth()) {
+                            Text(stringResource(if (testing) R.string.edit_framing else R.string.test_scroll))
+                        }
+                    }
                 }
             }
-        }
-        if (preview is Preview.Ready) {
-            val p = preview as Preview.Ready
-            Panorama(p.bitmap, item, scrub, if (landscape) 16f/9f else 9f/16f)
-        }
-        SliderControl(R.string.scrub, scrub, { scrub = it }, busy)
-        Text(stringResource(R.string.crop_hint), style = MaterialTheme.typography.bodySmall)
-    }
-    Panel {
-        Text(stringResource(R.string.framing), style = MaterialTheme.typography.titleMedium)
-        SliderControl(R.string.start_anchor, item.start, { onChange(item.copy(start = it)) }, busy)
-        SliderControl(R.string.end_anchor, item.end, { onChange(item.copy(end = it)) }, busy)
-        SliderControl(R.string.vertical_anchor, item.y, { onChange(item.copy(y = it)) }, busy)
-        OutlinedButton(enabled = !busy, onClick = { onChange(item.copy(start = .5f, end = .5f, y = .5f)) }) {
-            Text(stringResource(R.string.reset_crop))
-        }
-        Text(stringResource(R.string.fps_title), style = MaterialTheme.typography.titleMedium)
-        listOf(15, 30, 60).forEach { fps ->
-            ChoiceRow(stringResource(R.string.fps_value, fps), item.fps == fps, !busy) { onChange(item.copy(fps = fps)) }
-        }
-        Text(stringResource(R.string.fps_hint), style = MaterialTheme.typography.bodySmall)
-    }
-    Panel {
-        Text(stringResource(if (active) R.string.active_matches else R.string.draft_only), style = MaterialTheme.typography.titleMedium)
-        Text(stringResource(R.string.apply_hint), style = MaterialTheme.typography.bodyMedium)
-        Button(onClick = save, enabled = !busy && preview is Preview.Ready && !active, modifier = Modifier.fillMaxWidth()) {
-            Text(stringResource(R.string.save_active))
-        }
-        OutlinedButton(onClick = previewSystem, enabled = !busy, modifier = Modifier.fillMaxWidth()) {
-            Text(stringResource(R.string.system_preview))
+            TextButton(onClick = { advanced = !advanced }, modifier = Modifier.align(Alignment.CenterHorizontally)) {
+                Text(stringResource(R.string.advanced_settings))
+            }
+            if (advanced) {
+                Text(stringResource(R.string.fps_title), style = MaterialTheme.typography.labelLarge)
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    listOf(15, 30, 60).forEach { fps ->
+                        FilterChip(selected = item.fps == fps, enabled = !busy, colors = chipColors,
+                            onClick = { onChange(item.copy(fps = fps)) },
+                            label = { Text(stringResource(R.string.fps_value, fps)) })
+                    }
+                }
+                Text(stringResource(R.string.fps_hint), style = MaterialTheme.typography.bodySmall)
+            }
         }
     }
 }
+
+@Composable
+private fun FrameTile(image: ImageBitmap, item: LocalItem, scrub: Float, aspect: Float, label: Int) {
+    Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(2.dp)) {
+        val description = stringResource(label)
+        Box(Modifier.height(if (aspect > 1f) 56.dp else 128.dp).aspectRatio(aspect, matchHeightConstraintsFirst = true)
+            .clip(RoundedCornerShape(10.dp)).background(MaterialTheme.colorScheme.surface)
+            .semantics { contentDescription = description }) {
+            CropCanvas(image, item, scrub)
+        }
+        Text(description, style = MaterialTheme.typography.labelMedium, maxLines = 1)
+    }
+}
+
 @Composable
 private fun ChoiceRow(label: String, selected: Boolean, enabled: Boolean, onClick: () -> Unit) {
     Row(Modifier.fillMaxWidth().heightIn(min = 48.dp).selectable(selected = selected, enabled = enabled,
@@ -387,7 +501,8 @@ private fun SliderControl(label: Int, value: Float, onChange: (Float) -> Unit, b
     val text = stringResource(label)
     Text(stringResource(R.string.slider_value, text, (value * 100).roundToInt()), style = MaterialTheme.typography.labelLarge)
     Slider(value = value, onValueChange = onChange, enabled = !busy,
-        modifier = Modifier.fillMaxWidth().semantics { contentDescription = text })
+        modifier = Modifier.fillMaxWidth().semantics { contentDescription = text },
+        colors = SliderDefaults.colors(inactiveTrackColor = MaterialTheme.colorScheme.outlineVariant))
 }
 
 private data class Crop(val x: Float, val y: Float, val w: Float, val h: Float)
@@ -409,10 +524,10 @@ private fun CropCanvas(image: ImageBitmap, item: LocalItem, scrub: Float) {
     }
 }
 @Composable
-private fun Panorama(image: ImageBitmap, item: LocalItem, scrub: Float, aspect: Float) {
+private fun Panorama(image: ImageBitmap, item: LocalItem, scrub: Float, aspect: Float, showLegend: Boolean = true) {
     val label = stringResource(R.string.panorama_description)
     val currentColor = MaterialTheme.colorScheme.primary
-    Canvas(Modifier.fillMaxWidth().height(104.dp).clip(RoundedCornerShape(10.dp)).background(MaterialTheme.colorScheme.surface)
+    Canvas(Modifier.fillMaxWidth().height(82.dp).clip(RoundedCornerShape(10.dp)).background(MaterialTheme.colorScheme.surface)
         .semantics { contentDescription = label }) {
         if (size.width <= 0f || size.height <= 0f) return@Canvas
         val scale = minOf(size.width / image.width, size.height / image.height)
@@ -429,7 +544,7 @@ private fun Panorama(image: ImageBitmap, item: LocalItem, scrub: Float, aspect: 
         }
         outline(item.start, Color.White, 1.dp.toPx())
         outline(item.end, Color(0xFFFFD583), 1.dp.toPx())
-        outline(item.start + (item.end - item.start) * scrub, currentColor, 2.dp.toPx())
+        if (showLegend) outline(item.start + (item.end - item.start) * scrub, currentColor, 2.dp.toPx())
     }
-    Text(stringResource(R.string.panorama_legend), style = MaterialTheme.typography.bodySmall)
+    if (showLegend) Text(stringResource(R.string.panorama_legend), style = MaterialTheme.typography.bodySmall)
 }

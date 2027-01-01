@@ -17,6 +17,31 @@ Windows: use gradlew.bat. APK: app/build/outputs/apk/debug/app-debug.apk. This d
 
 Toolchain references checked 2027-01-01: [AGP 9.4](https://developer.android.com/build/releases/agp-9-4-0-release-notes), [Kotlin compatibility](https://kotlinlang.org/docs/gradle-configure-project.html), [built-in Kotlin](https://developer.android.com/build/migrate-to-built-in-kotlin), [Compose setup](https://developer.android.com/develop/ui/compose/setup-compose-dependencies-and-compiler), [Android 17](https://developer.android.com/about/versions/17), [Play target requirement](https://developer.android.com/google/play/requirements/target-sdk), [Gradle checksums](https://gradle.org/release-checksums/), [Gradle 9.9.4 security notes](https://docs.gradle.org/9.9.4/release-notes.html), [Activity releases](https://developer.android.com/jetpack/androidx/releases/activity). Official Gradle wrapper scripts/JAR from gradle/gradle v9.9.4 are Apache-2.0; upstream license retained in gradle/wrapper/LICENSE and script/JAR notices retained. Original TUZION code is MIT; third-party dependencies retain their own licenses.
 
+## Permanent APK signing (direct Android updates)
+
+The ordinary CI APK is for development only; hosted runners may generate different debug signing keys. The **Android signed update APK** workflow runs only on this repository's main branch, builds an unsigned release, aligns it, signs it with the persistent PKCS#12 key, and checks the pinned certificate, package ID and increasing versionCode before publishing an artifact. It never substitutes a debug key. Pull requests never receive these signing secrets. Use the signed artifact for all future direct updates, not the debug artifact.
+
+One-time setup on a trusted local machine with JDK 17, OpenSSL and authenticated GitHub CLI (`gh auth login`). Keep the key and its password backed up securely. Never commit either, send them in chat, or generate a replacement key for an update.
+
+```bash
+umask 077
+mkdir -p "$HOME/.tuzion-signing"
+key="$HOME/.tuzion-signing/tuzion.p12"
+# Run only if there is no existing TUZION release key; keytool prompts for a password.
+test -f "$key" || keytool -genkeypair -storetype PKCS12 -keystore "$key" \
+  -alias tuzion -keyalg RSA -keysize 3072 -validity 10000 -dname "CN=TUZION"
+# Confirm this is the intended key before configuring repository secrets.
+keytool -list -v -keystore "$key" -alias tuzion
+repo=TheOsmanYILDIRIM/TUZION
+base64 -w 0 "$key" | gh secret set TUZION_KEYSTORE_B64 --repo "$repo"
+# Enter the same PKCS#12 password when prompted; it is not printed.
+gh secret set TUZION_KEYSTORE_PASSWORD --repo "$repo"
+fingerprint="$(keytool -exportcert -keystore "$key" -alias tuzion | openssl dgst -sha256 -r | cut -d' ' -f1)"
+gh variable set TUZION_SIGNER_SHA256 --repo "$repo" --body "$fingerprint"
+```
+
+After the workflow has been merged to main and secrets configured, run it from the Actions tab on main. Check the published certificate SHA-256 and archive provenance. Keep the same key and dedicated workflow run-number sequence; do not reset or rotate them casually. The installed app can update only if its signing identity matches and its versionCode is not higher. If an earlier debug APK uses another key, Android will reject a direct update; back up any user media metadata/settings before a one-time uninstall/reinstall. No existing user data is removed automatically by this workflow.
+
 ## Architecture contract (approved direction; proposed API signatures)
 
 Dependency direction: :app -> :core:domain (pure Kotlin/JVM, no Android or renderer dependency). A3 owns domain source/tests. Future platform/render/video/storage/native modules depend inward on immutable domain/contract models, never on the Compose UI; app composes implementations. Native experiment is isolated, not included by the Android build. No native runtime required for baseline.

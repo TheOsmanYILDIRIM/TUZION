@@ -23,8 +23,8 @@ class WallpaperMathTest {
         assertEquals(.5f, scrollFraction(.5f, .25f)!!, .0001f)
     }
 
-    @Test fun reverseAnchorsAndClamping() {
-        assertEquals(-1125f, cover(2000, 1000, 500, 1000, 2f, -1f, Float.NaN, .25f).left, .0001f)
+    @Test fun oldReversedAnchorsAreOrderedAndClamped() {
+        assertEquals(-375f, cover(2000, 1000, 500, 1000, 2f, -1f, Float.NaN, .25f).left, .0001f)
         assertEquals(.5f, anchor(Float.POSITIVE_INFINITY), .0001f)
     }
 
@@ -81,5 +81,22 @@ class WallpaperMathTest {
         assertFalse(active.open)
         active.destroy()
         assertTrue(preview.open)
+    }
+
+    @Test fun reversedStoredEndpointsUsePhysicalPageOrder() {
+        val left = cover(2000, 1000, 500, 1000, 1f, 0f, .5f, 0f)
+        val right = cover(2000, 1000, 500, 1000, 1f, 0f, .5f, 1f)
+        val middle = cover(2000, 1000, 500, 1000, 1f, 0f, .5f, .5f)
+        assertEquals(0f, left.left, .001f)
+        assertEquals(-1500f, right.left, .001f)
+        assertEquals(-750f, middle.left, .001f)
+    }
+
+    @Test fun equalEndpointsRemainFixedAndOldInvalidValuesAreBounded() {
+        assertEquals(.5f to .5f, pageAnchors(Float.NaN, Float.POSITIVE_INFINITY))
+        assertEquals(0f to 1f, pageAnchors(2f, -1f))
+        val a = cover(2000, 1000, 500, 1000, .35f, .35f, .5f, 0f)
+        val b = cover(2000, 1000, 500, 1000, .35f, .35f, .5f, 1f)
+        assertEquals(a, b)
     }
 }

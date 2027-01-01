@@ -12,8 +12,8 @@ android {
         applicationId = "io.github.theosmanyildirim.tuzion"
         minSdk = 28
         targetSdk = 37
-        versionCode = 1
-        versionName = "0.1.0-dev"
+        versionCode = providers.gradleProperty("tuzionVersionCode").map { it.toInt() }.orElse(1).get()
+        versionName = providers.gradleProperty("tuzionVersionName").orElse("0.1.0-dev").get()
     }
 
     compileOptions {
