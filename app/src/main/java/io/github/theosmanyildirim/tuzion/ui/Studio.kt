@@ -67,7 +67,7 @@ private sealed interface Preview {
 }
 
 @Composable
-internal fun Studio(resumeRevision: Int) {
+internal fun Studio(resumeRevision: Int, onThemeChanged: (Boolean) -> Unit) {
     val context = LocalContext.current
     val resources = LocalResources.current
     val store = remember(context.applicationContext) { SelectionStore(context) }
@@ -82,6 +82,7 @@ internal fun Studio(resumeRevision: Int) {
     val snack = remember { SnackbarHostState() }
     val scope = rememberCoroutineScope()
     val dark = theme == "dark" || (theme != "light" && isSystemInDarkTheme())
+    SideEffect { onThemeChanged(dark) }
     val item = items.firstOrNull { it.uri == selected }
 
     fun notify(message: Int) { scope.launch { snack.showSnackbar(resources.getString(message)) } }
@@ -136,11 +137,18 @@ internal fun Studio(resumeRevision: Int) {
         Scaffold(
             snackbarHost = { SnackbarHost(snack) },
             bottomBar = {
-                NavigationBar {
+                NavigationBar(containerColor = MaterialTheme.colorScheme.surfaceVariant,
+                    contentColor = MaterialTheme.colorScheme.onSurfaceVariant) {
                     Page.entries.forEach { destination ->
                         NavigationBarItem(selected = page == destination, onClick = { page = destination },
                             icon = { NavigationGlyph(destination) },
-                            label = { Text(stringResource(destination.title)) })
+                            label = { Text(stringResource(destination.title)) },
+                            colors = NavigationBarItemDefaults.colors(
+                                selectedIconColor = MaterialTheme.colorScheme.onPrimaryContainer,
+                                selectedTextColor = MaterialTheme.colorScheme.onSurface,
+                                indicatorColor = MaterialTheme.colorScheme.primaryContainer,
+                                unselectedIconColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                                unselectedTextColor = MaterialTheme.colorScheme.onSurfaceVariant))
                     }
                 }
             }
