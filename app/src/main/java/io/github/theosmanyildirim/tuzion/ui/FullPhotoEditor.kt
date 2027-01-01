@@ -2,11 +2,10 @@ package io.github.theosmanyildirim.tuzion.ui
 
 import android.graphics.Bitmap
 import androidx.compose.foundation.Canvas
-import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
-import androidx.compose.foundation.gestures.calculatePan
+import androidx.compose.foundation.gestures.calculateCentroid
 import androidx.compose.foundation.gestures.calculateZoom
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
@@ -21,24 +20,24 @@ import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import io.github.theosmanyildirim.tuzion.R
 import io.github.theosmanyildirim.tuzion.graphics.PhotoCrop
-import io.github.theosmanyildirim.tuzion.regional.RegionProject
-import io.github.theosmanyildirim.tuzion.regional.RegionRenderInput
-import io.github.theosmanyildirim.tuzion.regional.RegionType
-import io.github.theosmanyildirim.tuzion.regional.RegionHistory
-import io.github.theosmanyildirim.tuzion.regional.RegionalEditor
+import io.github.theosmanyildirim.tuzion.graphics.PhotoScene
+import io.github.theosmanyildirim.tuzion.regional.*
 import kotlin.math.roundToInt
 
 private enum class EditorTool(val label: Int) {
@@ -52,52 +51,87 @@ internal fun FullPhotoEditor(item: LocalItem, photo: Bitmap?, loading: Boolean,
     active: Boolean, busy: Boolean, paintBusy: Boolean, onClose: () -> Unit,
     onEdit: (LocalItem) -> Unit, onCommit: () -> Unit,
     onRegionChange: (RegionProject) -> Unit, onPaintBusy: (Boolean) -> Unit, onRetryRegion: () -> Unit) {
-    var tool by rememberSaveable { mutableStateOf(EditorTool.FRAME) }
-    var panelOpen by rememberSaveable { mutableStateOf(false) }
-    var cropMode by rememberSaveable { mutableStateOf(false) }
-    var landscape by rememberSaveable { mutableStateOf(false) }
-    var scrub by rememberSaveable { mutableFloatStateOf(0f) }
+    var tool by rememberSaveable(item.uri) { mutableStateOf(EditorTool.FRAME) }
+    var panelOpen by rememberSaveable(item.uri) { mutableStateOf(false) }
+    var cropMode by rememberSaveable(item.uri) { mutableStateOf(false) }
+    var landscape by rememberSaveable(item.uri) { mutableStateOf(false) }
+    var scrub by rememberSaveable(item.uri) { mutableFloatStateOf(0f) }
+    var playing by rememberSaveable(item.uri) { mutableStateOf(true) }
+    var scale by rememberSaveable(item.uri) { mutableFloatStateOf(1f) }
+    var focalU by rememberSaveable(item.uri) { mutableFloatStateOf(.5f) }
+    var focalV by rememberSaveable(item.uri) { mutableFloatStateOf(.5f) }
+    val focus = CanvasFocus(scale, focalU, focalV)
+    val state = remember(item.uri) { RegionalEditorState() }
+    val busyCallback by rememberUpdatedState(onPaintBusy)
+    DisposableEffect(state) { onDispose { state.cancel(); busyCallback(false) } }
     val config = LocalConfiguration.current
     val ratio = minOf(config.screenWidthDp, config.screenHeightDp).toFloat() /
         maxOf(config.screenWidthDp, config.screenHeightDp).coerceAtLeast(1)
     val aspect = if (landscape) 1f / ratio.coerceAtLeast(.3f) else ratio.coerceAtLeast(.3f)
-    var playback by rememberSaveable { mutableStateOf(false) }
-    val history = remember(item.uri) { RegionHistory() }
-    val region = item.kind == "photo" && (tool == EditorTool.MOTION || tool == EditorTool.PARTICLES)
-    val painting = region && !playback
-    val locked = busy || paintBusy
-    val fit = !cropMode || painting
+    val type = when (tool) {
+        EditorTool.MOTION -> RegionType.MOTION
+        EditorTool.PARTICLES -> RegionType.EMITTER
+        else -> null
+    }
+    val selected = state.selected(project, type)
+    val transient = state.transientProject
+    val input = remember(regional, transient) { transient?.toRenderInput() ?: regional }
+    val overlayLayer = transient?.layers?.firstOrNull { it.id == selected?.id } ?: selected
+    val locked = busy || paintBusy || state.busy
+    val fit = !cropMode
     val tools = if (item.kind == "photo") EditorTool.entries.filter { it != EditorTool.LEGACY ||
         item.effects.legacyPresent || tool == EditorTool.LEGACY } else listOf(EditorTool.FRAME, EditorTool.SETTINGS)
     val header: @Composable () -> Unit = {
-        Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+        Row(Modifier.fillMaxWidth().padding(horizontal = 4.dp), verticalAlignment = Alignment.CenterVertically) {
             TextButton(onClick = onClose, enabled = !locked) { Text(stringResource(R.string.editor_back)) }
             Column(Modifier.weight(1f)) {
                 Text(itemName(item), style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                Text(stringResource(if (active && !regionDirty) R.string.active_matches else R.string.draft_only),
-                    style = MaterialTheme.typography.labelSmall)
+                Text(stringResource(if (regionDirty) R.string.region_unsaved else if (active) R.string.active_matches else R.string.draft_only),
+                    style = MaterialTheme.typography.labelSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            }
+            if (item.kind == "photo") {
+                val label = stringResource(if (!PREVIEW_PLAYBACK_BOUND) R.string.editor_pause_pending
+                    else if (playing) R.string.editor_pause else R.string.editor_play)
+                IconButton(enabled = PREVIEW_PLAYBACK_BOUND && !busy && photo != null,
+                    onClick = { playing = !playing },
+                    modifier = Modifier.semantics { contentDescription = label }) {
+                    val color = if (PREVIEW_PLAYBACK_BOUND) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.outline
+                    Canvas(Modifier.size(22.dp)) {
+                        if (playing) {
+                            drawRect(color, Offset(size.width * .2f, size.height * .12f), Size(size.width * .23f, size.height * .76f))
+                            drawRect(color, Offset(size.width * .57f, size.height * .12f), Size(size.width * .23f, size.height * .76f))
+                        } else {
+                            val triangle = Path().apply {
+                                moveTo(size.width*.25f,size.height*.08f)
+                                lineTo(size.width*.85f,size.height*.5f)
+                                lineTo(size.width*.25f,size.height*.92f)
+                                close()
+                            }
+                            drawPath(triangle,color)
+                        }
+                    }
+                }
             }
         }
     }
     val modes: @Composable () -> Unit = {
-        Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 8.dp),
-            horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-            if (region) {
-                FilterChip(selected = painting, enabled = !locked, onClick = { playback = false },
-                    label = { Text(stringResource(R.string.region_paint_mode)) })
-                FilterChip(selected = playback, enabled = !locked && project != null && !regionError,
-                    onClick = { playback = true }, label = { Text(stringResource(R.string.region_playback_mode)) })
-            }
-            if (!painting) {
-                FilterChip(selected = fit, enabled = !locked, onClick = { cropMode = false },
-                    label = { Text(stringResource(R.string.editor_source_fit)) })
-                FilterChip(selected = !fit, enabled = !locked, onClick = { cropMode = true },
-                    label = { Text(stringResource(R.string.editor_wallpaper_crop)) })
+        Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 4.dp),
+            horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
+            FilterChip(selected = fit, enabled = !locked, onClick = { cropMode = false },
+                label = { Text(stringResource(R.string.editor_source_fit)) })
+            FilterChip(selected = !fit, enabled = !locked, onClick = { cropMode = true },
+                label = { Text(stringResource(R.string.editor_wallpaper_crop)) })
+            if (!fit) {
                 FilterChip(selected = !landscape, enabled = !locked, onClick = { landscape = false },
                     label = { Text(stringResource(R.string.portrait)) })
                 FilterChip(selected = landscape, enabled = !locked, onClick = { landscape = true },
                     label = { Text(stringResource(R.string.landscape)) })
             }
+            TextButton(enabled = !locked, onClick = { scale = 1f; focalU = .5f; focalV = .5f }) {
+                Text(stringResource(R.string.regional_fit))
+            }
+            if (item.kind == "photo" && !PREVIEW_PLAYBACK_BOUND)
+                Text(stringResource(R.string.editor_pause_pending), style = MaterialTheme.typography.labelSmall)
         }
     }
     val notices: @Composable () -> Unit = {
@@ -107,145 +141,111 @@ internal fun FullPhotoEditor(item: LocalItem, photo: Bitmap?, loading: Boolean,
                     color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.labelSmall,
                     modifier = Modifier.weight(1f))
                 TextButton(onClick = onRetryRegion, enabled = !locked) { Text(stringResource(R.string.region_retry)) }
-            } else if (regionDirty) Text(stringResource(R.string.region_unsaved),
-                style = MaterialTheme.typography.labelSmall, modifier = Modifier.padding(horizontal = 8.dp))
-            if (regional.overflowIds.isNotEmpty()) Text(stringResource(R.string.region_apply_overflow),
+            }
+            if (input.overflowIds.isNotEmpty()) Text(stringResource(R.string.region_apply_overflow),
                 color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.labelSmall,
                 modifier = Modifier.padding(horizontal = 8.dp))
+            if (state.error) Text(stringResource(R.string.regional_edit_error),
+                color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.labelSmall)
         }
     }
-    val workspace: @Composable (Modifier) -> Unit = { modifier ->
-        BoxWithConstraints(modifier) {
-            val sidePanel = maxWidth > maxHeight * 1.5f
-            val panelModifier = if (sidePanel) Modifier.widthIn(max = minOf(maxWidth * .42f, 340.dp)).fillMaxHeight()
-                else Modifier.fillMaxWidth().heightIn(max = maxHeight * .43f)
-            val body: @Composable (Modifier) -> Unit = { modifier ->
-                Column(modifier) {
-                    val image = photo
-                    if (image != null) {
-                        val scene = item.effects.scene(if (fit) PhotoCrop() else PhotoCrop(
-                            item.start, item.end, item.y, item.start, scrub))
-                        if (painting && project == null) {
-                            Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
-                                if (!regionError) CircularProgressIndicator()
-                                else Text(stringResource(R.string.region_load_error), Modifier.padding(12.dp))
+    val panel: @Composable (Modifier) -> Unit = { modifier ->
+        if (panelOpen) Surface(modifier, color = MaterialTheme.colorScheme.surfaceVariant, tonalElevation = 2.dp) {
+            Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal = 10.dp, vertical = 4.dp)) {
+                val enabled = !locked && photo != null
+                when (tool) {
+                    EditorTool.FRAME -> {
+                        EditorSlider(R.string.left_page, item.start, enabled,
+                            { onEdit(item.copy(start = minOf(it, item.end))) }, onCommit)
+                        EditorSlider(R.string.right_page, item.end, enabled,
+                            { onEdit(item.copy(end = maxOf(it, item.start))) }, onCommit)
+                        EditorSlider(R.string.vertical_anchor, item.y, enabled,
+                            { onEdit(item.copy(y = it)) }, onCommit)
+                        Row {
+                            TextButton(enabled = enabled, onClick = { onEdit(item.copy(start = 0f, end = 1f, y = .5f)); onCommit() }) {
+                                Text(stringResource(R.string.full_scroll))
                             }
-                        } else if (painting && project != null) {
-                            RegionalEditor(image, project, onRegionChange,
-                                Modifier.weight(1f).fillMaxWidth(),
-                                preferredType = if (tool == EditorTool.MOTION) RegionType.MOTION else RegionType.EMITTER,
-                                history = history, enabled = !busy && regionMatches(project, item.uri, image.width, image.height),
-                                onBusyChanged = onPaintBusy)
-                        } else {
-                            PhotoWorkspace(image, item, aspect, fit, scene, regional,
-                                showHandles = fit && tool == EditorTool.FRAME && item.kind == "photo",
-                                showEffects = item.kind == "photo" && !painting &&
-                                    (!fit || tool == EditorTool.COLOR || tool == EditorTool.LEGACY || playback && region),
-                                enabled = !locked && !painting, onEdit = onEdit, onCommit = onCommit,
-                                modifier = Modifier.weight(1f).fillMaxWidth())
-                        }
-                    } else {
-                        Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
-                            if (loading) CircularProgressIndicator()
-                            else Text(stringResource(R.string.preview_missing), modifier = Modifier.padding(16.dp))
+                            TextButton(enabled = enabled, onClick = { onEdit(item.copy(start = .5f, end = .5f, y = .5f)); onCommit() }) {
+                                Text(stringResource(R.string.reset_crop))
+                            }
                         }
                     }
-                    if (item.kind == "video") Text(stringResource(R.string.video_crop_later),
-                        style = MaterialTheme.typography.labelSmall, modifier = Modifier.padding(horizontal = 12.dp))
-                    else if (fit && tool == EditorTool.FRAME) Text(stringResource(R.string.editor_fit_hint),
-                        style = MaterialTheme.typography.labelSmall, modifier = Modifier.padding(horizontal = 12.dp))
-                    if (!fit) EditorSlider(R.string.scrub, scrub, !locked, { scrub = it }, {})
-                }
-            }
-            val panel: @Composable () -> Unit = {
-                if (panelOpen && !region) Surface(panelModifier, color = MaterialTheme.colorScheme.surfaceVariant,
-                    tonalElevation = 2.dp) {
-                    Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal = 12.dp, vertical = 4.dp)) {
-                        val enabled = !locked && photo != null
-                        when (tool) {
-                            EditorTool.FRAME -> {
-                                EditorSlider(R.string.left_page, item.start, enabled,
-                                    { onEdit(item.copy(start = minOf(it, item.end))) }, onCommit)
-                                EditorSlider(R.string.right_page, item.end, enabled,
-                                    { onEdit(item.copy(end = maxOf(it, item.start))) }, onCommit)
-                                EditorSlider(R.string.vertical_anchor, item.y, enabled,
-                                    { onEdit(item.copy(y = it)) }, onCommit)
-                                Row {
-                                    TextButton(enabled = enabled, onClick = {
-                                        onEdit(item.copy(start = 0f, end = 1f, y = .5f)); onCommit()
-                                    }) { Text(stringResource(R.string.full_scroll)) }
-                                    TextButton(enabled = enabled, onClick = {
-                                        onEdit(item.copy(start = .5f, end = .5f, y = .5f)); onCommit()
-                                    }) { Text(stringResource(R.string.reset_crop)) }
-                                }
+                    EditorTool.COLOR -> PhotoEffectsEditor(item.effects, enabled, { onEdit(item.copy(effects = it)) }, onCommit)
+                    EditorTool.LEGACY -> LegacyEffectsPanel(item.effects, enabled, { onEdit(item.copy(effects = it)) }, onCommit)
+                    EditorTool.SETTINGS -> {
+                        Text(stringResource(R.string.fps_title), style = MaterialTheme.typography.labelLarge)
+                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            listOf(15, 30, 60).forEach { fps ->
+                                FilterChip(selected = item.fps == fps, enabled = enabled,
+                                    onClick = { onEdit(item.copy(fps = fps)); onCommit() },
+                                    label = { Text(stringResource(R.string.fps_value, fps)) })
                             }
-                            EditorTool.COLOR -> PhotoEffectsEditor(item.effects, enabled,
-                                { onEdit(item.copy(effects = it)) }, onCommit)
-                            EditorTool.LEGACY -> LegacyEffectsPanel(item.effects, enabled,
-                                { onEdit(item.copy(effects = it)) }, onCommit)
-                            EditorTool.SETTINGS -> {
-                                Text(stringResource(R.string.fps_title), style = MaterialTheme.typography.labelLarge)
-                                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                    listOf(15, 30, 60).forEach { fps ->
-                                        FilterChip(selected = item.fps == fps, enabled = !busy,
-                                            onClick = { onEdit(item.copy(fps = fps)); onCommit() },
-                                            label = { Text(stringResource(R.string.fps_value, fps)) })
-                                    }
-                                }
-                                Text(stringResource(R.string.fps_hint), style = MaterialTheme.typography.bodySmall)
-                            }
-                            EditorTool.MOTION, EditorTool.PARTICLES -> Unit
                         }
+                        Text(stringResource(R.string.fps_hint), style = MaterialTheme.typography.bodySmall)
+                    }
+                    EditorTool.MOTION, EditorTool.PARTICLES -> {
+                        if (project != null && type != null) RegionalEditor(project, type, state,
+                            enabled && regionMatches(project, item.uri, photo?.width ?: 0, photo?.height ?: 0), onRegionChange)
+                        else if (!regionError) LinearProgressIndicator(Modifier.fillMaxWidth())
                     }
                 }
             }
-            if (sidePanel) Row(Modifier.fillMaxSize()) { body(Modifier.weight(1f).fillMaxHeight()); panel() }
-            else Column(Modifier.fillMaxSize()) { body(Modifier.weight(1f).fillMaxWidth()); panel() }
         }
     }
     val toolbar: @Composable () -> Unit = {
-        Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 8.dp),
-            horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+        Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 4.dp),
+            horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
             tools.forEach { candidate ->
-                FilterChip(selected = tool == candidate && (panelOpen || region), enabled = !locked,
+                FilterChip(selected = tool == candidate, enabled = !locked,
                     onClick = {
                         onCommit()
                         panelOpen = !panelOpen || tool != candidate
                         tool = candidate
-                        if (candidate == EditorTool.MOTION || candidate == EditorTool.PARTICLES) {
-                            cropMode = false
-                            playback = false
-                            panelOpen = false
-                        }
                     }, label = { Text(stringResource(candidate.label)) })
             }
-            if (panelOpen && !region) TextButton(onClick = { onCommit(); panelOpen = false }) {
+            if (panelOpen) TextButton(onClick = { onCommit(); panelOpen = false }, enabled = !locked) {
                 Text(stringResource(R.string.editor_tools_close))
             }
         }
     }
-    // On a landscape phone, use otherwise empty horizontal space for controls.
-    // Keep the portrait layout and editing state unchanged.
+    // The workspace stays at one composition location in both orientations and all tool modes.
+    // Only constraints change; no branching between painter and GLES hosts.
     BoxWithConstraints(Modifier.fillMaxSize()) {
-        if (maxWidth > maxHeight * 1.5f && maxWidth >= 500.dp) {
-            val railWidth = minOf(280.dp, maxWidth * .37f)
-            Row(Modifier.fillMaxSize()) {
-                Column(Modifier.width(railWidth).fillMaxHeight()
-                    .verticalScroll(rememberScrollState())) {
-                    header()
-                    modes()
-                    notices()
+        val wide = maxWidth > maxHeight * 1.5f && maxWidth >= 500.dp
+        val rail = minOf(280.dp, maxWidth * .35f)
+        val panelHeight = maxHeight * .40f
+        Row(Modifier.fillMaxSize()) {
+            if (wide) Column(Modifier.width(rail).fillMaxHeight().verticalScroll(rememberScrollState())) {
+                header(); modes(); notices(); toolbar()
+            }
+            Column(Modifier.weight(1f).fillMaxHeight()) {
+                if (!wide) { header(); modes(); notices() }
+                Row(Modifier.weight(1f).fillMaxWidth()) {
+                    Column(Modifier.weight(1f).fillMaxHeight()) {
+                        if (photo != null) {
+                            val scene = item.effects.scene(if (fit) PhotoCrop() else PhotoCrop(item.start,item.end,item.y,item.start,scrub))
+                            PersistentPhotoCanvas(photo, item, scene, input, aspect, fit, playing, focus,
+                                onFocus = { scale = it.scale; focalU = it.u; focalV = it.v },
+                                showHandles = fit && tool == EditorTool.FRAME && item.kind == "photo",
+                                paintMode = type != null && project != null && regionMatches(project,item.uri,photo.width,photo.height),
+                                project = project, layer = selected, overlayLayer = overlayLayer, state = state,
+                                enabled = !busy, onEdit = onEdit, onCommit = onCommit,
+                                onRegionChange = onRegionChange, onPaintBusy = onPaintBusy,
+                                modifier = Modifier.weight(1f).fillMaxWidth())
+                        } else Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
+                            if (loading) CircularProgressIndicator()
+                            else Text(stringResource(R.string.preview_missing), Modifier.padding(16.dp))
+                        }
+                        if (item.kind == "video") Text(stringResource(R.string.video_crop_later),
+                            style = MaterialTheme.typography.labelSmall, modifier = Modifier.padding(horizontal = 8.dp))
+                        if (!fit) EditorSlider(R.string.scrub, scrub, !locked, { scrub = it }, {})
+                    }
+                    if (wide && panelOpen) panel(Modifier.widthIn(max = minOf(maxWidth*.30f, 280.dp)).fillMaxHeight())
+                }
+                if (!wide) {
+                    panel(Modifier.fillMaxWidth().heightIn(max = panelHeight))
                     toolbar()
                 }
-                workspace(Modifier.weight(1f).fillMaxHeight())
-            }
-        } else {
-            Column(Modifier.fillMaxSize()) {
-                header()
-                modes()
-                notices()
-                workspace(Modifier.weight(1f).fillMaxWidth())
-                toolbar()
             }
         }
     }
@@ -257,119 +257,141 @@ private fun EditorSlider(label: Int, value: Float, enabled: Boolean, onChange: (
     Text(stringResource(R.string.slider_value, name, (value * 100).roundToInt()),
         style = MaterialTheme.typography.labelMedium, modifier = Modifier.padding(horizontal = 6.dp))
     Slider(value = value, onValueChange = onChange, onValueChangeFinished = onCommit,
-        enabled = enabled, modifier = Modifier.fillMaxWidth().padding(horizontal = 6.dp)
-            .semantics { contentDescription = name })
+        enabled = enabled, modifier = Modifier.fillMaxWidth().padding(horizontal = 6.dp).semantics { contentDescription = name })
 }
 
-/** Single source-sized viewport; fit and wallpaper crop never render duplicate photo surfaces. */
 @Composable
-private fun PhotoWorkspace(photo: Bitmap, item: LocalItem, aspect: Float, fit: Boolean,
-    scene: io.github.theosmanyildirim.tuzion.graphics.PhotoScene, regional: RegionRenderInput,
-    showHandles: Boolean, showEffects: Boolean, enabled: Boolean,
-    onEdit: (LocalItem) -> Unit, onCommit: () -> Unit, modifier: Modifier = Modifier) {
-    var zoom by remember(photo, fit) { mutableFloatStateOf(1f) }
-    var pan by remember(photo, fit) { mutableStateOf(Offset.Zero) }
+private fun PersistentPhotoCanvas(photo: Bitmap, item: LocalItem, scene: PhotoScene, regional: RegionRenderInput,
+    aspect: Float, fit: Boolean, playing: Boolean, focus: CanvasFocus, onFocus: (CanvasFocus) -> Unit,
+    showHandles: Boolean, paintMode: Boolean, project: RegionProject?, layer: RegionLayer?, overlayLayer: RegionLayer?,
+    state: RegionalEditorState, enabled: Boolean, onEdit: (LocalItem) -> Unit, onCommit: () -> Unit,
+    onRegionChange: (RegionProject) -> Unit, onPaintBusy: (Boolean) -> Unit, modifier: Modifier = Modifier) {
     val latest by rememberUpdatedState(item)
+    val latestScene by rememberUpdatedState(scene)
+    val latestFocus by rememberUpdatedState(focus)
+    val latestProject by rememberUpdatedState(project)
+    val latestLayer by rememberUpdatedState(layer)
     val edit by rememberUpdatedState(onEdit)
     val commit by rememberUpdatedState(onCommit)
+    val focusChange by rememberUpdatedState(onFocus)
+    val regionChange by rememberUpdatedState(onRegionChange)
+    val busyChange by rememberUpdatedState(onPaintBusy)
+    val scope = rememberCoroutineScope()
     val image = remember(photo) { photo.asImageBitmap() }
-    val sourceLabel = stringResource(if (fit) R.string.editor_source_original else R.string.crop_preview_description)
-    BoxWithConstraints(modifier.clipToBounds().background(Color(0xff16283a)), contentAlignment = Alignment.Center) {
-        if (maxWidth <= 0.dp || maxHeight <= 0.dp) return@BoxWithConstraints
-        val outerWidth = maxWidth
-        val outerHeight = maxHeight
+    val description = stringResource(if (paintMode) R.string.regional_viewport
+        else if (fit) R.string.editor_source_original else R.string.crop_preview_description)
+    val density = LocalDensity.current
+    BoxWithConstraints(modifier.clipToBounds().background(Color(0xff16283a))) {
+        val vw = constraints.maxWidth
+        val vh = constraints.maxHeight
+        if (vw <= 0 || vh <= 0) return@BoxWithConstraints
         val desired = if (fit) photo.width.toFloat() / photo.height else aspect
-        val w = minOf(maxWidth, maxHeight * desired)
-        val h = w / desired
-        val display = Modifier.size(w, h).graphicsLayer {
-            scaleX = zoom
-            scaleY = zoom
-            val dx = ((size.width * zoom - outerWidth.toPx()) / 2f).coerceAtLeast(0f)
-            val dy = ((size.height * zoom - outerHeight.toPx()) / 2f).coerceAtLeast(0f)
-            translationX = pan.x.coerceIn(-dx, dx)
-            translationY = pan.y.coerceIn(-dy, dy)
+        val v = canvasProjection(photo.width,photo.height,vw,vh,desired,scene.crop,focus)
+        val d = v.display
+        val bw = v.baseWidth
+        val bh = v.baseHeight
+        // Top-left placement plus a center-pivot graphics layer produces exactly v.display.
+        val ox = (vw-bw)/2
+        val oy = (vh-bh)/2
+        val display = Modifier.offset { IntOffset(ox,oy) }
+            .size(with(density) { bw.toDp() }, with(density) { bh.toDp() })
+            .graphicsLayer {
+                scaleX = focus.scale
+                scaleY = focus.scale
+                translationX = d.x - ox - (bw-d.w)/2f
+                translationY = d.y - oy - (bh-d.h)/2f
+            }
+        // Unconditional for photo: even identity, mask-hidden, color, frame, paused,
+        // or different layer uses this same AndroidView composition and texture.
+        if (item.kind == "photo") RegionalPreviewSlot(photo,scene,item.fps,regional,display,playing)
+        else Canvas(display.semantics { contentDescription = description }) {
+            val c = v.crop
+            val sw = (c.width*photo.width).roundToInt().coerceIn(1,photo.width)
+            val sh = (c.height*photo.height).roundToInt().coerceIn(1,photo.height)
+            drawImage(image,srcOffset=IntOffset((c.x*photo.width).roundToInt().coerceIn(0,photo.width-sw),
+                (c.y*photo.height).roundToInt().coerceIn(0,photo.height-sh)),srcSize=IntSize(sw,sh),
+                dstSize=IntSize(size.width.roundToInt().coerceAtLeast(1),size.height.roundToInt().coerceAtLeast(1)))
         }
-        // The child is fitted at source or device aspect, so GLES cover is identity in full-image mode.
-        if (showEffects && (!scene.effectsIdentity || regional.animationActive || regional.overflowIds.isNotEmpty()))
-            RegionalPreviewSlot(photo, scene, item.fps, regional, display)
-        else if (fit) Image(image, contentDescription = sourceLabel, modifier = display, contentScale = ContentScale.FillBounds)
-        else Canvas(display.semantics { contentDescription = sourceLabel }) {
-            val c = io.github.theosmanyildirim.tuzion.graphics.coverCrop(photo.width, photo.height,
-                size.width.roundToInt().coerceAtLeast(1), size.height.roundToInt().coerceAtLeast(1), scene.crop)
-            val sw = (c.width * photo.width).roundToInt().coerceIn(1, photo.width)
-            val sh = (c.height * photo.height).roundToInt().coerceIn(1, photo.height)
-            drawImage(image, srcOffset = androidx.compose.ui.unit.IntOffset(
-                (c.x * photo.width).roundToInt().coerceIn(0, photo.width - sw),
-                (c.y * photo.height).roundToInt().coerceIn(0, photo.height - sh)),
-                srcSize = androidx.compose.ui.unit.IntSize(sw, sh),
-                dstSize = androidx.compose.ui.unit.IntSize(size.width.roundToInt().coerceAtLeast(1),
-                    size.height.roundToInt().coerceAtLeast(1)))
-        }
-        if (fit) {
-            Canvas(Modifier.fillMaxSize().pointerInput(photo, aspect, showHandles, enabled) {
+        if (paintMode) RegionalPaintOverlay(v,overlayLayer,state,Modifier.fillMaxSize())
+        Canvas(Modifier.fillMaxSize().semantics { contentDescription = description }
+            .pointerInput(photo,vw,vh,desired,fit,showHandles,paintMode,layer?.id,enabled) {
                 if (!enabled) return@pointerInput
                 awaitEachGesture {
                     val down = awaitFirstDown(requireUnconsumed = false)
-                    if (size.width <= 0 || size.height <= 0) return@awaitEachGesture
                     val initial = latest
-                    val view = fitViewport(photo.width.toFloat(), photo.height.toFloat(), size.width.toFloat(), size.height.toFloat(), zoom, pan.x, pan.y)
-                    val left = frameOutline(photo.width, photo.height, aspect, view, initial.start, initial.y)
-                    val right = frameOutline(photo.width, photo.height, aspect, view, initial.end, initial.y)
-                    var handle = if (showHandles) nearestHandle(down.position.x, down.position.y, left, right, 34.dp.toPx()) else null
-                    var multi = false
+                    var localFocus = latestFocus
+                    fun projection() = canvasProjection(photo.width,photo.height,vw,vh,desired,latestScene.crop,localFocus)
+                    val startView = projection()
+                    val left = frameOutline(photo.width,photo.height,aspect,startView.image,initial.start,initial.y)
+                    val right = frameOutline(photo.width,photo.height,aspect,startView.image,initial.end,initial.y)
+                    var handle = if (showHandles) nearestHandle(down.position.x,down.position.y,left,right,34.dp.toPx()) else null
+                    val target = latestLayer
+                    val painting = paintMode && target != null && !state.busy &&
+                        state.begin(photo,target,startView.sourceAt(down.position.x,down.position.y),scope,
+                            { latestProject }, { regionChange(it) }, { busyChange(it) })
+                    var multiple = false
                     var changed = false
+                    var cancelled = false
                     var dx = 0f
-                    var pressedCount: Int
-                    do {
-                        val event = awaitPointerEvent()
-                        val pressed = event.changes.count { it.pressed }
-                        pressedCount = pressed
-                        if (pressed > 1) {
-                            if (!multi && changed) edit(latest.copy(start = initial.start, end = initial.end))
-                            multi = true
-                            handle = null
-                            zoom = (zoom * event.calculateZoom()).coerceIn(1f, 4f)
-                            pan += event.calculatePan()
-                        } else if (!multi && pressed == 1) {
-                            val change = event.changes.first { it.pressed }
-                            val delta = change.position - change.previousPosition
-                            if (handle != null) {
-                                dx += delta.x
-                                val next = dragAnchor(requireNotNull(handle), initial.start, initial.end, dx, view.w - left.w)
-                                edit(if (handle == FrameHandle.START) latest.copy(start = next) else latest.copy(end = next))
-                                changed = true
-                            } else if (zoom > 1f) pan += delta
-                        }
-                        val bounded = fitViewport(photo.width.toFloat(), photo.height.toFloat(), size.width.toFloat(), size.height.toFloat(), zoom, pan.x, pan.y)
-                        pan = Offset(bounded.x - (size.width - bounded.w) / 2f, bounded.y - (size.height - bounded.h) / 2f)
-                        event.changes.forEach { it.consume() }
-                    } while (pressedCount > 0)
-                    if (changed) commit()
+                    var prior = down.position
+                    down.consume()
+                    try {
+                        do {
+                            val event = awaitPointerEvent()
+                            val active = event.changes.filter { it.pressed }
+                            if (event.changes.any { it.isConsumed }) cancelled = true
+                            if (active.size >= 2 || event.changes.count { it.previousPressed } >= 2) {
+                                if (!multiple && changed) edit(latest.copy(start=initial.start,end=initial.end))
+                                multiple = true
+                                handle = null
+                                if (painting) state.cancel()
+                                if (active.size >= 2) {
+                                    val old = event.calculateCentroid(useCurrent=false)
+                                    val now = event.calculateCentroid(useCurrent=true)
+                                    localFocus = moveCanvasFocus(localFocus,projection(),old.x,old.y,now.x,now.y,event.calculateZoom())
+                                    focusChange(localFocus)
+                                }
+                            } else if (!multiple && !cancelled && active.size == 1) {
+                                val pos = active[0].position
+                                if (painting) state.addPoint(projection().sourceAt(pos.x,pos.y))
+                                else if (handle != null) {
+                                    dx += pos.x-prior.x
+                                    val next = dragAnchor(requireNotNull(handle),initial.start,initial.end,dx,startView.image.w-left.w)
+                                    edit(if (handle == FrameHandle.START) latest.copy(start=next) else latest.copy(end=next))
+                                    changed = true
+                                } else if (localFocus.scale > 1f && !paintMode) {
+                                    localFocus = moveCanvasFocus(localFocus,projection(),prior.x,prior.y,pos.x,pos.y,1f)
+                                    focusChange(localFocus)
+                                }
+                                prior = pos
+                            }
+                            event.changes.forEach { it.consume() }
+                        } while (event.changes.any { it.pressed })
+                        if (painting && !multiple && !cancelled) state.finish()
+                        else if (painting) state.cancel()
+                        if (changed) commit()
+                    } catch (e: kotlinx.coroutines.CancellationException) {
+                        if (painting) state.cancel()
+                        throw e
+                    }
                 }
             }) {
-                if (showHandles && size.width > 0f && size.height > 0f) {
-                    val v = fitViewport(photo.width.toFloat(), photo.height.toFloat(), size.width, size.height, zoom, pan.x, pan.y)
-                    fun outline(rect: EditorRect, color: Color, start: Boolean) {
-                        val pos = Offset(rect.x, rect.y)
-                        val dims = Size(rect.w, rect.h)
-                        drawRect(Color.Black, pos, dims, style = Stroke(3.dp.toPx()))
-                        drawRect(color, pos, dims, style = Stroke(1.5.dp.toPx()))
-                        val corner = if (start) pos else Offset(rect.x + rect.w, rect.y + rect.h)
-                        val inset = 9.dp.toPx()
-                        val point = Offset(corner.x.coerceIn(inset, maxOf(inset, size.width - inset)),
-                            corner.y.coerceIn(inset, maxOf(inset, size.height - inset)))
-                        drawCircle(Color.Black, 9.dp.toPx(), point)
-                        drawCircle(color, 7.dp.toPx(), point)
-                    }
-                    outline(frameOutline(photo.width, photo.height, aspect, v, item.start, item.y), Color.White, true)
-                    outline(frameOutline(photo.width, photo.height, aspect, v, item.end, item.y), Color(0xffffd583), false)
+            if (showHandles) {
+                fun outline(rect: EditorRect, color: Color, start: Boolean) {
+                    val pos=Offset(rect.x,rect.y)
+                    val dims=Size(rect.w,rect.h)
+                    drawRect(Color.Black,pos,dims,style=Stroke(3.dp.toPx()))
+                    drawRect(color,pos,dims,style=Stroke(1.5.dp.toPx()))
+                    val corner=if(start) pos else Offset(rect.x+rect.w,rect.y+rect.h)
+                    val inset=9.dp.toPx()
+                    val point=Offset(corner.x.coerceIn(inset,maxOf(inset,size.width-inset)),
+                        corner.y.coerceIn(inset,maxOf(inset,size.height-inset)))
+                    drawCircle(Color.Black,9.dp.toPx(),point)
+                    drawCircle(color,7.dp.toPx(),point)
                 }
-            }
-            if (zoom > 1f) TextButton(onClick = { zoom = 1f; pan = Offset.Zero },
-                modifier = Modifier.align(Alignment.TopEnd).background(MaterialTheme.colorScheme.surface)) {
-                Text(stringResource(R.string.editor_zoom_reset))
+                outline(frameOutline(photo.width,photo.height,aspect,v.image,item.start,item.y),Color.White,true)
+                outline(frameOutline(photo.width,photo.height,aspect,v.image,item.end,item.y),Color(0xffffd583),false)
             }
         }
     }
 }
-
