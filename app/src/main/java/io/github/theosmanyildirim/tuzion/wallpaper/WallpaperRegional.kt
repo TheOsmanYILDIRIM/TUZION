@@ -41,7 +41,6 @@ internal fun loadRegion(store: RegionStore, key: RegionLoadKey): LoadedRegion {
     val project = store.loadSnapshot(key.sourceId, RegionSnapshotRef.parse(token.value))
     require(project.sourceId == key.sourceId) { "Regional source mismatch" }
     val input = project.toRenderInput()
-    require(input.overflowIds.isEmpty()) { "Unsupported active regional layers" }
     return LoadedRegion(project.sourceWidth, project.sourceHeight, input)
 }
 
@@ -49,12 +48,17 @@ internal fun loadRegion(store: RegionStore, key: RegionLoadKey): LoadedRegion {
  * even if the source-specific mask key itself has not changed.
  */
 internal class RegionalUploadState {
-    private var key: RegionRenderInput.MaskKey? = null
+    private var key: RegionRenderInput.LayerMaskKey? = null
     private var revision = 0L
-    fun needsUpload(next: RegionRenderInput.MaskKey, photoUploaded: Boolean): Boolean =
+    fun needsUpload(next: RegionRenderInput.LayerMaskKey, photoUploaded: Boolean): Boolean =
         photoUploaded || key != next
+    fun retained(next: RegionRenderInput.LayerMaskKey, photoUploaded: Boolean): Set<String> {
+        val previous = key
+        if (photoUploaded || previous == null || previous.sourceId != next.sourceId) return emptySet()
+        return next.revisions.filter { (id, revision) -> previous.revisions[id] == revision }.keys
+    }
     fun nextRevision(): Long = ++revision
-    fun uploaded(next: RegionRenderInput.MaskKey) { key = next }
+    fun uploaded(next: RegionRenderInput.LayerMaskKey) { key = next }
 }
 
 internal fun requiresGpu(scene: PhotoScene, regional: RegionRenderInput, regionValid: Boolean): Boolean =

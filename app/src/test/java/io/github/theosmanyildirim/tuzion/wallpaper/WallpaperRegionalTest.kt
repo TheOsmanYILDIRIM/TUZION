@@ -64,12 +64,19 @@ class WallpaperRegionalTest {
         assertEquals(blank.layers,store.loadDraft(source)!!.layers)
     }
 
-    @Test fun overflowAndMissingSnapshotFailInsteadOfTruncatingOrSubstituting() {
+    @Test fun allEightSnapshotLayersLoadedAndMissingSnapshotFails() {
         val store = RegionStore(folder.newFolder())
-        var p = project().add("Second",RegionType.MOTION)
-        val second = p.layers.last()
-        p = p.replace(second.copy(mask = p.layers.first().mask))
-        assertThrows(IllegalArgumentException::class.java) { loadRegion(store,key(store,p)) }
+        var p = project()
+        repeat(7) { i ->
+            p = p.add("Region $i", if (i % 2 == 0) RegionType.EMITTER else RegionType.MOTION)
+            val layer = p.layers.last()
+            p = p.replace(layer.copy(mask = p.layers.first().mask))
+        }
+        val full = loadRegion(store,key(store,p)).input
+        assertEquals(p.layers.map { it.id }, full.renderLayers.map { it.id })
+        assertEquals(4, full.layerScenes.count { it.motion != null })
+        assertEquals(4, full.layerScenes.count { it.emitter != null })
+        assertTrue(requiresGpu(PhotoScene(),full,true))
         val missing = key(store,project())
         val ref = RegionSnapshotRef.parse((missing.token as RegionToken.Stored).value)
         val nonexistent = ref.copy(snapshotId = "00000000-0000-0000-0000-000000000000")
@@ -109,19 +116,42 @@ class WallpaperRegionalTest {
         val state = RegionalUploadState()
         val p = project()
         val first = p.toRenderInput()
-        assertTrue(state.needsUpload(first.maskKey,false))
+        assertTrue(state.needsUpload(first.layerMaskKey,false))
         assertEquals(1L,state.nextRevision())
-        state.uploaded(first.maskKey)
+        state.uploaded(first.layerMaskKey)
         val changed = p.replace(p.layers.single().copy(params = RegionParams(amplitude=.012f))).toRenderInput()
-        assertEquals(first.maskKey,changed.maskKey)
-        assertFalse(state.needsUpload(changed.maskKey,false))
-        assertTrue(state.needsUpload(changed.maskKey,true))
+        assertEquals(first.layerMaskKey,changed.layerMaskKey)
+        assertFalse(state.needsUpload(changed.layerMaskKey,false))
+        assertEquals(setOf(p.layers.single().id), state.retained(changed.layerMaskKey,false))
+        assertTrue(state.retained(changed.layerMaskKey,true).isEmpty())
+        assertTrue(state.needsUpload(changed.layerMaskKey,true))
         assertEquals(2L,state.nextRevision())
-        state.uploaded(changed.maskKey)
-        val different = first.maskKey.copy(sourceId="other")
+        state.uploaded(changed.layerMaskKey)
+        val different = first.layerMaskKey.copy(sourceId="other")
         assertTrue(state.needsUpload(different,false))
-        assertTrue(state.needsUpload(first.maskKey.copy(motion="changed"),false))
-        assertTrue(state.needsUpload(RegionRenderInput().maskKey,false))
+        assertTrue(state.retained(different,false).isEmpty())
+        assertTrue(state.needsUpload(first.layerMaskKey.copy(revisions = emptyMap()),false))
+        assertTrue(state.needsUpload(RegionRenderInput().layerMaskKey,false))
+    }
+
+    @Test fun singleMaskEditRetainsSevenUnchangedAndTypeChangeInvalidates() {
+        var p = project()
+        repeat(7) { i ->
+            p = p.add("Emitter $i",RegionType.EMITTER)
+            p = p.replace(p.layers.last().copy(mask=p.layers.first().mask))
+        }
+        val state = RegionalUploadState()
+        val initial = p.toRenderInput().layerMaskKey
+        state.uploaded(initial)
+        val layer = p.layers[1]
+        val changed = p.replace(layer.copy(mask=RegionMask.fromWeights(120,60,
+            ByteArray(120*60) { if (it in 2000..3000) -1 else 0 }))).toRenderInput().layerMaskKey
+        assertEquals(p.layers.map { it.id }.toSet() - layer.id,state.retained(changed,false))
+        val changedType = p.replace(layer.copy(type=RegionType.MOTION)).toRenderInput().layerMaskKey
+        assertEquals(p.layers.map { it.id }.toSet() - layer.id,state.retained(changedType,false))
+        val reordered = p.withLayers(p.layers.reversed()).toRenderInput().layerMaskKey
+        assertFalse(state.needsUpload(reordered,false))
+        assertTrue(state.retained(initial,true).isEmpty())
     }
 
     @Test fun staleSourceTokenSurfaceAndHiddenResultRejected() {

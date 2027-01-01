@@ -18,6 +18,35 @@ class RegionRenderInputTest {
         assertEquals(dust.params.count, input.scene.emitter!!.count)
     }
 
+    @Test fun fullStackRetainsAllIdsParametersAndIndependentMasks() {
+        val layers = List(8) { i ->
+            val mask = RegionMask.fromWeights(32,32,ByteArray(1024) { if (it % 32 in i..i+10) -1 else 0 })
+            RegionLayer(name = "Layer $i", type = if (i % 2 == 0) RegionType.MOTION else RegionType.EMITTER,
+                mask = mask, params = RegionParams(amplitude=.001f*(i+1), count=16+i, seed=i))
+        }
+        val project = RegionProject("item",32,32,layers)
+        val full = project.toRenderInput()
+        assertEquals(8, full.renderLayers.size)
+        assertEquals(layers.map { it.id }, full.layerScenes.map { it.id })
+        assertEquals(4, full.layerScenes.count { it.motion != null })
+        assertEquals(4, full.layerScenes.count { it.emitter != null })
+        assertEquals(layers.map { it.mask.revision }, full.renderLayers.map { it.mask.revision })
+        assertEquals(7, full.layerScenes.last().emitter!!.seed)
+        assertEquals(23, full.layerScenes.last().emitter!!.count)
+        val reordered = project.withLayers(layers.reversed()).toRenderInput()
+        assertEquals(full.layerMaskKey,reordered.layerMaskKey)
+        assertEquals(full.layerScenes.reversed(),reordered.layerScenes)
+        val disabled = project.replace(layers[0].copy(enabled=false)).toRenderInput()
+        assertEquals(7,disabled.renderLayers.size)
+        assertFalse(disabled.layerMaskKey.revisions.containsKey(layers[0].id))
+        assertEquals(7,project.remove(layers[1].id).toRenderInput().renderLayers.size)
+        val blank = project.replace(layers[2].copy(mask=RegionMask.empty(32,32))).toRenderInput()
+        assertEquals(7,blank.renderLayers.size)
+        val edited = project.replace(layers[3].copy(params=layers[3].params.copy(seed=99))).toRenderInput()
+        assertEquals(full.layerMaskKey,edited.layerMaskKey)
+        assertNotEquals(full.layerScenes,edited.layerScenes)
+    }
+
     @Test fun emptyDisabledOrTransparentDoNotAnimate() {
         val mask = RegionMask.fromWeights(2, 2, byteArrayOf(0, 0, -1, 0))
         val zeroDirection = RegionLayer(name = "Zero", type = RegionType.MOTION, mask = mask,

@@ -12,7 +12,7 @@ import android.view.Surface
 import io.github.theosmanyildirim.tuzion.graphics.PhotoRenderer
 import io.github.theosmanyildirim.tuzion.graphics.PhotoScene
 import io.github.theosmanyildirim.tuzion.graphics.RendererFailure
-import io.github.theosmanyildirim.tuzion.graphics.RegionalScene
+import io.github.theosmanyildirim.tuzion.graphics.RegionalLayerScene
 import io.github.theosmanyildirim.tuzion.regional.RegionRenderInput
 import io.github.theosmanyildirim.tuzion.regional.toOpaqueBitmap
 import java.util.concurrent.CountDownLatch
@@ -64,7 +64,7 @@ internal class EffectSession(
     private var uploadedWind = false
     private var revision = 0L
     private var lastScene: PhotoScene? = null
-    private var lastRegional: RegionalScene? = null
+    private var lastRegional: List<RegionalLayerScene>? = null
     private val regionalUploads = RegionalUploadState()
 
     fun render(frame: EffectFrame, done: (Throwable?, Boolean) -> Unit) {
@@ -97,26 +97,25 @@ internal class EffectSession(
                         if (!gl.submit(generation, frame.scene)) throw RendererFailure("Scene rejected")
                         lastScene = frame.scene
                     }
-                    if (!stopping && lastRegional != frame.regional.scene) {
-                        if (!gl.submitRegional(generation, frame.regional.scene))
-                            throw RendererFailure("Regional scene rejected")
-                        lastRegional = frame.regional.scene
+                    if (!stopping && lastRegional != frame.regional.layerScenes) {
+                        if (!gl.submitRegionalLayers(generation, frame.regional.layerScenes))
+                            throw RendererFailure("Regional scene stack rejected")
+                        lastRegional = frame.regional.layerScenes
                     }
-                    if (!stopping && regionalUploads.needsUpload(frame.regional.maskKey, photoUploaded)) {
-                        var motion: Bitmap? = null
-                        var emitter: Bitmap? = null
+                    val key = frame.regional.layerMaskKey
+                    if (!stopping && regionalUploads.needsUpload(key, photoUploaded)) {
+                        val retained = regionalUploads.retained(key, photoUploaded)
+                        val changed = LinkedHashMap<String, Bitmap>()
                         try {
-                            motion = frame.regional.motionMask?.toOpaqueBitmap()
-                            emitter = frame.regional.emitterMask?.toOpaqueBitmap()
-                            if (!stopping) {
-                                if (!gl.uploadRegionalMasks(generation, regionalUploads.nextRevision(), motion, emitter))
-                                    throw RendererFailure("Regional masks rejected")
-                                regionalUploads.uploaded(frame.regional.maskKey)
+                            for (layer in frame.regional.renderLayers) {
+                                if (layer.id !in retained) changed[layer.id] = layer.mask.toOpaqueBitmap()
                             }
-                        } finally {
-                            motion?.recycle()
-                            emitter?.recycle()
-                        }
+                            if (!stopping) {
+                                if (!gl.uploadRegionalLayerMasks(generation, regionalUploads.nextRevision(), changed, retained))
+                                    throw RendererFailure("Regional mask stack rejected")
+                                regionalUploads.uploaded(key)
+                            }
+                        } finally { changed.values.forEach { it.recycle() } }
                     }
                     if (!stopping) {
                         if (!gl.draw(generation, SystemClock.elapsedRealtimeNanos()))
