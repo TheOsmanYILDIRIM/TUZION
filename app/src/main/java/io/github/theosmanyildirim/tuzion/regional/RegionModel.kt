@@ -43,7 +43,7 @@ class RegionMask private constructor(
         require(x in 0 until width && y in 0 until height)
         return weights[y * width + x].toInt() and 255
     }
-    val isEmpty: Boolean get() = weights.all { it == 0.toByte() }
+    val isEmpty: Boolean = weights.all { it == 0.toByte() }
     fun sample(u: Float, v: Float): Float {
         finite(u, 0f, 1f); finite(v, 0f, 1f)
         val x = (u * width - .5f).coerceIn(0f, width - 1f)

@@ -66,8 +66,10 @@ fun paintMask(mask: RegionMask, points: List<UV?>, brush: RegionBrush): RegionMa
         pixelBudget -= (x1-x0+1).toLong()*(y1-y0+1)
         require(pixelBudget >= 0) { "Stroke exceeds pixel budget" }
         for (iy in y0..y1) for (ix in x0..x1) {
-            val d = hypot(ix+.5f-x, iy+.5f-y)
-            if (d >= radius) continue
+            val dx = ix+.5f-x; val dy = iy+.5f-y
+            val d2 = dx*dx+dy*dy
+            if (d2 >= radius*radius) continue
+            val d = sqrt(d2)
             val inner = radius * brush.hardness
             val f = if (d <= inner || inner == radius) 1f else {
                 val q = ((radius-d)/(radius-inner)).coerceIn(0f,1f)

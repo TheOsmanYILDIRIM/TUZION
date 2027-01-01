@@ -36,7 +36,7 @@ import kotlinx.coroutines.withContext
 import kotlin.math.*
 
 private enum class ToolPanel { NONE, LAYERS, BRUSH, PARAMETERS }
-private data class MaskOverlay(val image: ImageBitmap, val center: UV)
+private data class MaskOverlay(val image: ImageBitmap, val center: UV, val revision: String)
 private fun overlay(mask: RegionMask): MaskOverlay {
     val weights = mask.copyWeights()
     var sum = 0L; var sx = 0.0; var sy = 0.0
@@ -48,7 +48,7 @@ private fun overlay(mask: RegionMask): MaskOverlay {
     val image = Bitmap.createBitmap(pixels,mask.width,mask.height,Bitmap.Config.ARGB_8888).asImageBitmap()
     val center = if (sum == 0L) UV(.5f,.5f) else UV((sx/sum/mask.width).toFloat().coerceIn(0f,1f),
         (sy/sum/mask.height).toFloat().coerceIn(0f,1f))
-    return MaskOverlay(image,center)
+    return MaskOverlay(image,center,mask.revision)
 }
 
 /** Caller provides EXIF-oriented software preview and owns all draft/active persistence. */
@@ -84,16 +84,16 @@ private fun RegionalWorkspace(photo: Bitmap, project: RegionProject, onChange: (
     val currentSelected by rememberUpdatedState(selected)
     val currentEyedrop by rememberUpdatedState(eyedrop)
     val currentBusy by rememberUpdatedState(busy)
-    val photoImage = remember(photo) { photo.asImageBitmap() }
+    val photoImage = remember(photo) { if (photo.isRecycled) null else photo.asImageBitmap() }
     val aspectError = photo.isRecycled || photo.width <= 0 || photo.height <= 0 ||
         abs(photo.width.toDouble()/photo.height - project.sourceWidth.toDouble()/project.sourceHeight) >
             2.0 / minOf(photo.width,photo.height).coerceAtLeast(1)
     val selectedMask = selected?.mask
-    val preparedOverlay by produceState<MaskOverlay?>(null, selectedMask?.revision) {
+    val preparedOverlay by produceState<MaskOverlay?>(null, selected?.id, selectedMask?.revision) {
         value = null
         if (selectedMask != null) value = withContext(Dispatchers.Default) { overlay(selectedMask) }
     }
-    val maskImage = preparedOverlay
+    val maskImage = preparedOverlay?.takeIf { it.revision == selectedMask?.revision }
     val motionName = stringResource(R.string.regional_motion)
     val emitterName = stringResource(R.string.regional_emitter)
     val description = stringResource(R.string.regional_viewport)
@@ -120,7 +120,7 @@ private fun RegionalWorkspace(photo: Bitmap, project: RegionProject, onChange: (
                         val x = (point.x * photo.width).toInt().coerceIn(0,photo.width-1)
                         val y = (point.y * photo.height).toInt().coerceIn(0,photo.height-1)
                         if (photo.config == Bitmap.Config.HARDWARE) {
-                            val copy = photo.copy(Bitmap.Config.ARGB_8888,false) ?: error("Photo unavailable")
+                            val copy = photo.copy(Bitmap.Config.ARGB_8888,false) ?: throw IllegalStateException("Photo unavailable")
                             try { copy.getPixel(x,y) } finally { copy.recycle() }
                         } else photo.getPixel(x,y)
                     }
@@ -202,7 +202,7 @@ private fun RegionalWorkspace(photo: Bitmap, project: RegionProject, onChange: (
                 withTransform({
                     translate(v.left,v.top)
                     scale(v.imageWidth/photo.width,v.imageHeight/photo.height,Offset.Zero)
-                }) { drawImage(photoImage) }
+                }) { photoImage?.let { drawImage(it) } }
                 if (showMask && maskImage != null) {
                     withTransform({
                         translate(v.left,v.top)
@@ -280,7 +280,7 @@ private fun RegionalWorkspace(photo: Bitmap, project: RegionProject, onChange: (
                         selected?.let { layer ->
                             var name by remember(layer.id,layer.name) { mutableStateOf(layer.name) }
                             Row(verticalAlignment=Alignment.CenterVertically) {
-                                OutlinedTextField(name,{ name=it.take(64).filterNot(Char::isISOControl) },
+                                OutlinedTextField(name,{ name=it.take(64).filterNot { ch -> ch.isISOControl() } },
                                     Modifier.weight(1f),enabled=!busy,singleLine=true,
                                     label={ Text(stringResource(R.string.regional_name)) })
                                 TextButton(enabled=!busy && name.isNotBlank(),onClick={ update(layer.copy(name=name.trim())) }) {

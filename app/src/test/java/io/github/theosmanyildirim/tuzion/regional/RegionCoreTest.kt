@@ -97,6 +97,45 @@ class RegionCoreTest {
         assertTrue(active in reopened.recoverableSnapshots(project.sourceId))
     }
 
+    @Test fun globalHistoryAcrossLayersPreservesMetadata() {
+        var p=RegionProject("id",32,32).add("Hair",RegionType.MOTION).add("Dust",RegionType.EMITTER)
+        val history=RegionHistory()
+        repeat(22) { n ->
+            val layer=p.layers[n%2]
+            val bytes=layer.mask.copyWeights()
+            bytes[n]=127
+            val next=RegionMask.fromWeights(32,32,bytes)
+            history.record(layer.id,layer.mask,next)
+            p=p.replace(layer.copy(mask=next))
+        }
+        val final=p.layers.map { it.mask }
+        p=p.replace(p.layers[0].copy(name="Renamed"))
+        repeat(20) { p=history.undo(p) }
+        assertFalse(history.canUndo)
+        assertEquals("Renamed",p.layers[0].name)
+        assertEquals(127,p.layers[0].mask.weight(0,0))
+        assertEquals(127,p.layers[1].mask.weight(1,0))
+        repeat(20) { p=history.redo(p) }
+        assertEquals(final,p.layers.map { it.mask })
+        assertFalse(history.canRedo)
+    }
+
+    @Test fun quotaAndCorruptAssetNeverOverwriteActive() {
+        val root=folder.newFolder()
+        val store=RegionStore(root,5000)
+        val p=RegionProject("source",32,32).add("Hair",RegionType.MOTION)
+        val ref=store.prepareActive(p)
+        store.publishActive(p.sourceId,ref)
+        assertThrows(Exception::class.java) {
+            RegionStore(root,1).saveDraft(p)
+        }
+        assertEquals(p.layers,store.loadActive(p.sourceId)!!.layers)
+        val file=File(File(File(root,"tuzion_regions_v1"),ref.sourceKey),"mask-"+p.layers[0].mask.revision+".png")
+        file.writeBytes(byteArrayOf(0))
+        assertThrows(Exception::class.java) { store.loadActive(p.sourceId) }
+        assertThrows(Exception::class.java) { store.prepareActive(p) }
+    }
+
     @Test fun renderSelectionExplicitOverflowAndBounds() {
         var p=RegionProject("id",32,32)
         for (type in listOf(RegionType.MOTION,RegionType.MOTION,RegionType.EMITTER,RegionType.EMITTER)) {
