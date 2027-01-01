@@ -6,6 +6,7 @@ import kotlin.math.*
 
 const val MAX_REGIONS = 8
 const val MAX_MASK_SIDE = 1024
+const val MAX_REGION_FALLOFF = .15f
 internal fun newId(): String = UUID.randomUUID().toString()
 internal fun validId(id: String): Boolean = id.length == 36 && runCatching {
     UUID.fromString(id).toString() == id
@@ -20,6 +21,7 @@ data class RegionParams(
     val count: Int = 64, val opacity: Float = .35f, val radius: Float = 3f,
     val speed: Float = .04f, val lifetimeSeconds: Float = 2f,
     val colorArgb: Int = 0xffffe7c7.toInt(), val seed: Int = 0,
+    val edgeSoftness: Float = 0f, val spread: Float = 0f,
 ) {
     init {
         finite(directionX, -1f, 1f); finite(directionY, -1f, 1f)
@@ -27,6 +29,7 @@ data class RegionParams(
         finite(amplitude, 0f, .02f); finite(periodSeconds, 1f, 16f)
         require(count in 0..256); finite(opacity, 0f, 1f); finite(radius, 1f, 12f)
         finite(speed, 0f, .2f); finite(lifetimeSeconds, .25f, 16f)
+        finite(edgeSoftness, 0f, MAX_REGION_FALLOFF); finite(spread, 0f, MAX_REGION_FALLOFF)
     }
 }
 
@@ -101,7 +104,8 @@ class RegionProject(
         return withLayers(layers.map { if (it.id == layer.id) layer else it })
     }
     fun add(name: String, type: RegionType): RegionProject =
-        withLayers(layers + RegionLayer(name = name, type = type, mask = RegionMask.empty(sourceWidth, sourceHeight)))
+        withLayers(layers + RegionLayer(name = name, type = type, mask = RegionMask.empty(sourceWidth, sourceHeight),
+            params = RegionParams(edgeSoftness = .02f)))
     fun remove(id: String): RegionProject = withLayers(layers.filterNot { it.id == id })
     fun withLayers(value: List<RegionLayer>): RegionProject =
         RegionProject(sourceId, sourceWidth, sourceHeight, value, version)

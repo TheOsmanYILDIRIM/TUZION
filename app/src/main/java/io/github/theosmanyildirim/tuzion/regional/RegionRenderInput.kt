@@ -6,7 +6,10 @@ import io.github.theosmanyildirim.tuzion.graphics.RegionalScene
 import io.github.theosmanyildirim.tuzion.graphics.RegionalLayerScene
 import java.util.Collections
 
-data class RegionRenderLayer(val scene: RegionalLayerScene, val mask: RegionMask) {
+data class RegionRenderLayer(val scene: RegionalLayerScene, val mask: RegionMask,
+    val edgeSoftness: Float = 0f, val spread: Float = 0f) {
+    init { require(edgeSoftness.isFinite() && edgeSoftness in 0f..MAX_REGION_FALLOFF &&
+        spread.isFinite() && spread in 0f..MAX_REGION_FALLOFF) }
     val id: String get() = scene.id
 }
 
@@ -23,7 +26,8 @@ data class RegionRenderInput(
     val layers: List<RegionRenderLayer> = emptyList(),
 ) {
     data class MaskKey(val sourceId: String?, val motion: String?, val emitter: String?)
-    data class LayerRevision(val revision: String, val motion: Boolean)
+    data class LayerRevision(val revision: String, val motion: Boolean,
+        val edgeSoftness: Float = 0f, val spread: Float = 0f)
     data class LayerMaskKey(val sourceId: String?, val revisions: Map<String, LayerRevision>)
     val maskKey = MaskKey(sourceId, motionMask?.revision, emitterMask?.revision)
     // Snapshot/copy the ordered list even if a caller supplied a mutable list.
@@ -43,7 +47,7 @@ data class RegionRenderInput(
     val layerScenes: List<RegionalLayerScene> = Collections.unmodifiableList(renderLayers.map { it.scene })
     // Order/parameter edits do not invalidate unchanged masks; scene list still changes.
     val layerMaskKey = LayerMaskKey(sourceId, Collections.unmodifiableMap(renderLayers.associate {
-        it.id to LayerRevision(it.mask.revision, it.scene.motion != null)
+        it.id to LayerRevision(it.mask.revision, it.scene.motion != null, it.edgeSoftness, it.spread)
     }))
     val animationActive: Boolean = renderLayers.any { it.scene.enabled && !it.mask.isEmpty }
 }
@@ -58,7 +62,7 @@ fun RegionProject.toRenderInput(): RegionRenderInput {
                 RegionType.MOTION -> RegionalLayerScene(layer.id, motion = motion(layer.params))
                 RegionType.EMITTER -> RegionalLayerScene(layer.id, emitter = emitter(layer.params))
             }
-            if (scene.enabled) RegionRenderLayer(scene, layer.mask) else null
+            if (scene.enabled) RegionRenderLayer(scene, layer.mask, layer.params.edgeSoftness, layer.params.spread) else null
         }
     }
     val m = active.firstOrNull { it.scene.motion != null }
