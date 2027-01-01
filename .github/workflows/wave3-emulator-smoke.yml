@@ -82,7 +82,7 @@ jobs:
           mkdir -p smoke-output
           emulator -avd tuzion-review -no-window -no-snapshot -no-audio -no-boot-anim -gpu swiftshader_indirect >smoke-output/emulator.log 2>&1 &
           emu=$!
-          trap 'adb logcat -d -b crash >smoke-output/crash.log 2>&1 || true; adb emu kill || true; kill "$emu" 2>/dev/null || true' EXIT
+          trap 'adb logcat -d -b crash >smoke-output/crash.log 2>&1 || true; adb logcat -d -s TuzionRenderer TuzionPreview >smoke-output/preview-diagnostics.log 2>&1 || true; adb emu kill || true; kill "$emu" 2>/dev/null || true' EXIT
           timeout 180 adb wait-for-device
           for i in $(seq 1 90); do
             if [[ "$(adb shell getprop sys.boot_completed | tr -d '\r')" == 1 ]]; then break; fi
