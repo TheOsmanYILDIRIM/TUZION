@@ -92,6 +92,8 @@ class PhotoRenderer(private val assets: AssetManager) : AutoCloseable {
     private val layerWind = FloatArray(MAX_REGIONAL_LAYERS * 4)
     private val layerSamplerNames = List(MAX_REGIONAL_LAYERS) { "uLayerMask$it" }
     private var cachedCrop: CropRect? = null
+    private var cachedCropWidth = 0
+    private var cachedCropHeight = 0
     private var photoProgram: Program? = null
     private var vao = 0
     private var photoTexture = 0
@@ -155,9 +157,9 @@ class PhotoRenderer(private val assets: AssetManager) : AutoCloseable {
             vao = query[0]
             if (vao == 0) throw RendererFailure("No vertex array")
             GL.glBindVertexArray(vao)
-            photoProgram = program("photo", listOf("uPhoto", "uCrop", "uExposure", "uSaturation", "uVignette", "uGrade", "uRegionalMask", "uRegionalWind",
+            photoProgram = program("photo", listOf("uPhoto", "uCrop", "uPlacement", "uExposure", "uSaturation", "uVignette", "uGrade", "uRegionalMask", "uRegionalWind",
                 "uLayerWind[0]", "uLayerCount") + layerSamplerNames)
-            regionalProgram = program("regional_dust", listOf("uPhase", "uCrop", "uViewport", "uMotion", "uRadius", "uColor"))
+            regionalProgram = program("regional_dust", listOf("uPhase", "uCrop", "uPlacement", "uViewport", "uMotion", "uRadius", "uColor"))
             GL.glDisable(GL.GL_DEPTH_TEST)
             GL.glDisable(GL.GL_CULL_FACE)
             GL.glDisable(GL.GL_SCISSOR_TEST)
@@ -165,6 +167,7 @@ class PhotoRenderer(private val assets: AssetManager) : AutoCloseable {
             checkGl("initialize")
             this.width = width
             this.height = height
+            resizeRebindPending = true
             activeGeneration = generation
         } catch (e: Exception) {
             releaseAttachment()
@@ -403,7 +406,7 @@ class PhotoRenderer(private val assets: AssetManager) : AutoCloseable {
     }
 
     /** Draw once. False means stale generation, missing photo, or pending native resize. */
-    fun draw(generation: Long, monotonicNanos: Long): Boolean {
+    fun draw(generation: Long, monotonicNanos: Long, placement: PreviewPlacement? = null): Boolean {
         if (!active(generation) || photoTexture == 0) return false
         require(monotonicNanos >= 0 && monotonicNanos >= lastTime) { "Nonmonotonic frame time" }
         return gpu {
@@ -429,9 +432,28 @@ class PhotoRenderer(private val assets: AssetManager) : AutoCloseable {
             GL.glViewport(0, 0, width, height)
             GL.glBindVertexArray(vao)
             GL.glDisable(GL.GL_BLEND)
-            val crop = cachedCrop ?: coverCrop(photoWidth, photoHeight, width, height, scene.crop).also { cachedCrop = it }
+            GL.glDisable(GL.GL_SCISSOR_TEST)
+            val cropWidth = placement?.baseWidth ?: width
+            val cropHeight = placement?.baseHeight ?: height
+            if (cachedCropWidth != cropWidth || cachedCropHeight != cropHeight) {
+                cachedCrop = null
+                cachedCropWidth = cropWidth
+                cachedCropHeight = cropHeight
+            }
+            val crop = cachedCrop ?: coverCrop(photoWidth, photoHeight, cropWidth, cropHeight, scene.crop)
+                .also { cachedCrop = it }
+            if (placement != null) {
+                // Whole actual window, then clip to the original fitted/zoomed photo
+                // rectangle. No oversized EGL viewport, even at 8x zoom.
+                GL.glClearColor(22f / 255f, 40f / 255f, 58f / 255f, 1f)
+                GL.glClear(GL.GL_COLOR_BUFFER_BIT)
+                val clip = placement.scissor(width, height)
+                GL.glEnable(GL.GL_SCISSOR_TEST)
+                GL.glScissor(clip.x, clip.y, clip.width, clip.height)
+            }
             val p = checkNotNull(photoProgram)
             GL.glUseProgram(p.handle)
+            setPlacement(p, placement)
             GL.glActiveTexture(GL.GL_TEXTURE0)
             GL.glBindTexture(GL.GL_TEXTURE_2D, photoTexture)
             GL.glUniform1i(p["uPhoto"], 0)
@@ -467,11 +489,12 @@ class PhotoRenderer(private val assets: AssetManager) : AutoCloseable {
             val emitter = regional.emitter
             val weights = emitterWeights
             if (emitter != null && weights != null && regional.emitterActive(weights.total > 0))
-                drawRegionalEmitter(emitter, weights, legacyGeometry, crop, monotonicNanos)
+                drawRegionalEmitter(emitter, weights, legacyGeometry, crop, monotonicNanos, placement, cropWidth, cropHeight)
             for (i in emitters.indices) {
                 val draw = emitters[i]
-                drawRegionalEmitter(draw.emitter, checkNotNull(draw.mask.weights), draw.mask.geometry, crop, monotonicNanos)
+                drawRegionalEmitter(draw.emitter, checkNotNull(draw.mask.weights), draw.mask.geometry, crop, monotonicNanos, placement, cropWidth, cropHeight)
             }
+            GL.glDisable(GL.GL_SCISSOR_TEST)
             checkGl("draw")
             if (!EGL14.eglSwapBuffers(display, window)) throw eglFailure("eglSwapBuffers")
             lastTime = monotonicNanos
@@ -492,15 +515,22 @@ class PhotoRenderer(private val assets: AssetManager) : AutoCloseable {
         closed = true
     }
 
+    private fun setPlacement(program: Program, placement: PreviewPlacement?) {
+        GL.glUniform4f(program["uPlacement"], placement?.left ?: 0f, placement?.top ?: 0f,
+            placement?.width ?: 1f, placement?.height ?: 1f)
+    }
+
     private fun drawRegionalEmitter(emitter: RegionalEmitter, weights: EmitterWeights,
-                                    geometry: EmitterGeometry, crop: CropRect, monotonicNanos: Long) {
+                                    geometry: EmitterGeometry, crop: CropRect, monotonicNanos: Long,
+                                    placement: PreviewPlacement?, cropWidth: Int, cropHeight: Int) {
         val d = checkNotNull(regionalProgram)
         GL.glUseProgram(d.handle)
+        setPlacement(d, placement)
         prepareRegionalGeometry(weights, emitter.seed, geometry)
         GL.glBindVertexArray(geometry.vao)
         GL.glUniform1f(d["uPhase"], loopPhase(monotonicNanos, emitter.periodNanos))
         GL.glUniform4f(d["uCrop"], crop.x, crop.y, crop.width, crop.height)
-        GL.glUniform2f(d["uViewport"], width.toFloat(), height.toFloat())
+        GL.glUniform2f(d["uViewport"], cropWidth.toFloat(), cropHeight.toFloat())
         GL.glUniform4f(d["uMotion"], emitter.directionX, emitter.directionY, emitter.speed, emitter.lifetimeSeconds)
         GL.glUniform1f(d["uRadius"], emitter.radius)
         val argb = emitter.colorArgb

@@ -37,6 +37,7 @@ import androidx.compose.ui.unit.dp
 import io.github.theosmanyildirim.tuzion.R
 import io.github.theosmanyildirim.tuzion.graphics.PhotoCrop
 import io.github.theosmanyildirim.tuzion.graphics.PhotoScene
+import io.github.theosmanyildirim.tuzion.graphics.PreviewPlacement
 import io.github.theosmanyildirim.tuzion.graphics.LivePhotoPreviewStatus
 import io.github.theosmanyildirim.tuzion.regional.*
 import kotlin.math.roundToInt
@@ -314,9 +315,14 @@ private fun PersistentPhotoCanvas(photo: Bitmap, item: LocalItem, scene: PhotoSc
                 translationX = d.x - ox - (bw-d.w)/2f
                 translationY = d.y - oy - (bh-d.h)/2f
             }
-        // Unconditional for photo: even identity, mask-hidden, color, frame, paused,
-        // or different layer uses this same AndroidView composition and texture.
-        if (item.kind == "photo") RegionalPreviewSlot(photo,scene,item.fps,regional,display,playing) { renderStatus = it }
+        // The native GPU surface fills the workspace, without a Compose
+        // graphicsLayer or offset that can cache/clip TextureView frames.
+        // GPU vertices use exactly the same display rectangle as touch/overlay.
+        if (item.kind == "photo") {
+            val placement = PreviewPlacement(bw, bh, d.x / vw, d.y / vh, d.w / vw, d.h / vh)
+            RegionalPreviewSlot(photo, scene, item.fps, regional, Modifier.fillMaxSize(),
+                playing, placement) { renderStatus = it }
+        }
         else Canvas(display.semantics { contentDescription = description }) {
             val c = v.crop
             val sw = (c.width*photo.width).roundToInt().coerceIn(1,photo.width)

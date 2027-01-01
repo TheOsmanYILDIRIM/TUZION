@@ -1,6 +1,7 @@
 package io.github.theosmanyildirim.tuzion.graphics
 
 import kotlin.math.min
+import kotlin.math.roundToInt
 
 private fun bounded(value: Float, low: Float, high: Float, name: String): Float {
     require(value.isFinite() && value in low..high) { "Invalid $name" }
@@ -112,3 +113,25 @@ fun dustHash(seed: Int, instance: Int, channel: Int): Int {
 
 fun dustUnit(seed: Int, instance: Int, channel: Int): Float =
     (dustHash(seed, instance, channel) ushr 8) * (1f / 16777216f)
+
+/** Photo placement in normalized editor surface coordinates. The EGL surface is
+ * always the actual workspace size; zoom never grows a native window or uses a
+ * cached Compose layer. The crop and particle radius still use the unzoomed fit.
+ */
+data class PreviewPlacement(val baseWidth: Int, val baseHeight: Int,
+    val left: Float, val top: Float, val width: Float, val height: Float) {
+    init {
+        require(baseWidth > 0 && baseHeight > 0)
+        require(listOf(left, top, width, height).all { it.isFinite() })
+        require(width > 0f && height > 0f)
+    }
+    fun scissor(viewWidth: Int, viewHeight: Int): PreviewScissor {
+        require(viewWidth > 0 && viewHeight > 0)
+        fun x(f: Float) = (f * viewWidth).roundToInt().coerceIn(0, viewWidth)
+        fun y(f: Float) = (f * viewHeight).roundToInt().coerceIn(0, viewHeight)
+        val l = x(left); val r = x(left + width)
+        val t = y(top); val b = y(top + height)
+        return PreviewScissor(l, viewHeight - b, (r - l).coerceAtLeast(0), (b - t).coerceAtLeast(0))
+    }
+}
+data class PreviewScissor(val x: Int, val y: Int, val width: Int, val height: Int)

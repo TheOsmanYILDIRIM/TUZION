@@ -5,6 +5,7 @@ layout(location = 1) in vec4 aShape; // speed/size variation xy, quad corner zw
 uniform float uPhase;
 uniform vec4 uCrop;
 uniform vec2 uViewport;
+uniform vec4 uPlacement;
 uniform vec4 uMotion; // direction xy, speed, lifetime seconds
 uniform float uRadius;
 out vec2 vCorner;
@@ -27,5 +28,7 @@ void main() {
         mix(0.65, 1.25, p) * min(uViewport.x, uViewport.y) / 1080.0;
     vec2 pos = vec2(2.0 * view.x - 1.0, 1.0 - 2.0 * view.y) +
         vCorner * (2.0 * radius / uViewport);
-    gl_Position = vec4(pos, 0.0, 1.0);
+    vec2 center = vec2(2.0 * uPlacement.x + uPlacement.z - 1.0,
+        1.0 - 2.0 * uPlacement.y - uPlacement.w);
+    gl_Position = vec4(pos * uPlacement.zw + center, 0.0, 1.0);
 }

@@ -39,6 +39,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
@@ -92,12 +93,14 @@ fun RegionalLivePhotoPreview(
     regional: RegionRenderInput,
     modifier: Modifier = Modifier,
     playing: Boolean = true,
+    placement: PreviewPlacement? = null,
     onStatus: (LivePhotoPreviewStatus) -> Unit = {},
 ) {
     var status by remember { mutableStateOf(LivePhotoPreviewStatus.PREPARING) }
     val callback by rememberUpdatedState(onStatus)
     val turkish = LocalConfiguration.current.locales[0].language == "tr"
     val fallbackPhoto = remember(photo) { photo.asImageBitmap() }
+    val owner = LocalView.current.findViewTreeLifecycleOwner()
     Box(modifier) {
         AndroidView(
             factory = { context ->
@@ -109,7 +112,7 @@ fun RegionalLivePhotoPreview(
             modifier = Modifier.fillMaxSize(),
             onReset = null,
             onRelease = { it.dispose() },
-            update = { it.submit(photo, previewScene(scene), previewFps(fps), regional, playing) },
+            update = { it.submit(photo, previewScene(scene), previewFps(fps), regional, playing, placement, owner) },
         )
         if (status == LivePhotoPreviewStatus.PREPARING || status == LivePhotoPreviewStatus.UNAVAILABLE) {
             // Never replace an available source with a black or opaque loading
@@ -117,13 +120,18 @@ fun RegionalLivePhotoPreview(
             PreviewCanvas(Modifier.fillMaxSize()) {
                 val w = size.width.roundToInt().coerceAtLeast(1)
                 val h = size.height.roundToInt().coerceAtLeast(1)
-                val crop = coverCrop(photo.width, photo.height, w, h, previewScene(scene).crop)
+                val crop = coverCrop(photo.width, photo.height, placement?.baseWidth ?: w,
+                    placement?.baseHeight ?: h, previewScene(scene).crop)
                 val sw = (crop.width * photo.width).roundToInt().coerceIn(1, photo.width)
                 val sh = (crop.height * photo.height).roundToInt().coerceIn(1, photo.height)
                 drawImage(fallbackPhoto,
                     srcOffset = IntOffset((crop.x * photo.width).roundToInt().coerceIn(0, photo.width - sw),
                         (crop.y * photo.height).roundToInt().coerceIn(0, photo.height - sh)),
-                    srcSize = IntSize(sw, sh), dstSize = IntSize(w, h))
+                    srcSize = IntSize(sw, sh),
+                    dstOffset = IntOffset(((placement?.left ?: 0f) * w).roundToInt(),
+                        ((placement?.top ?: 0f) * h).roundToInt()),
+                    dstSize = IntSize(((placement?.width ?: 1f) * w).roundToInt().coerceAtLeast(1),
+                        ((placement?.height ?: 1f) * h).roundToInt().coerceAtLeast(1)))
             }
             val label = if (status == LivePhotoPreviewStatus.UNAVAILABLE) {
                 if (turkish) "Efekt önizlemesi kullanılamıyor" else "Effect preview unavailable"
@@ -158,8 +166,9 @@ private class PreviewTextureView(
     private var lifecycleOwner: LifecycleOwner? = null
     private var registered = false
     private var disposed = false
-    private var aggregatedVisible = false
-    private val visibleRect = Rect()
+    private var suppliedOwner: LifecycleOwner? = null
+    private var previousGate: PreviewGate? = null
+    private var receivedFrame = false
     private val lifecycleObserver = LifecycleEventObserver { _, event ->
         syncGate()
         if (event == Lifecycle.Event.ON_START || event == Lifecycle.Event.ON_RESUME)
@@ -177,15 +186,28 @@ private class PreviewTextureView(
         isOpaque = true
     }
 
-    fun submit(photo: Bitmap, scene: PhotoScene, fps: Int, regional: RegionRenderInput, playing: Boolean) {
-        if (!disposed) worker.submit(photo, scene, fps, regional, playing)
+    fun submit(photo: Bitmap, scene: PhotoScene, fps: Int, regional: RegionRenderInput,
+        playing: Boolean, placement: PreviewPlacement?, owner: LifecycleOwner?) {
+        if (disposed) return
+        suppliedOwner = owner
+        bindOwner()
+        worker.submit(photo, scene, fps, regional, playing, placement)
+        syncGate()
+    }
+
+    private fun bindOwner() {
+        if (!isAttachedToWindow || disposed) return
+        val next = suppliedOwner ?: findViewTreeLifecycleOwner()
+        if (lifecycleOwner === next) return
+        lifecycleOwner?.lifecycle?.removeObserver(lifecycleObserver)
+        lifecycleOwner = next
+        next?.lifecycle?.addObserver(lifecycleObserver)
     }
 
     override fun onAttachedToWindow() {
         super.onAttachedToWindow()
         if (disposed) return
-        lifecycleOwner = findViewTreeLifecycleOwner()
-        lifecycleOwner?.lifecycle?.addObserver(lifecycleObserver)
+        bindOwner()
         observedTree = viewTreeObserver.also {
             it.addOnScrollChangedListener(scrollObserver)
             it.addOnGlobalLayoutListener(layoutObserver)
@@ -200,8 +222,8 @@ private class PreviewTextureView(
             context.registerReceiver(receiver, filter)
         }
         registered = true
-        aggregatedVisible = isShown && windowVisibility == View.VISIBLE
         syncGate()
+        post { syncGate() }
     }
 
     override fun onDetachedFromWindow() {
@@ -212,8 +234,8 @@ private class PreviewTextureView(
 
     override fun onVisibilityAggregated(isVisible: Boolean) {
         super.onVisibilityAggregated(isVisible)
-        aggregatedVisible = isVisible
         syncGate()
+        post { syncGate() }
     }
 
     override fun onWindowVisibilityChanged(visibility: Int) {
@@ -228,14 +250,23 @@ private class PreviewTextureView(
 
     private fun syncGate() {
         if (disposed) return
+        bindOwner()
+        // The only preview is an untransformed full-workspace native view.
+        // Do not latch an early visibility callback or rely on transformed
+        // global rectangles. Attachment, window/ancestor visibility, explicit
+        // activity lifecycle, screen state and actual surface still gate GPU work.
         val gate = PreviewGate(
             attached = isAttachedToWindow,
-            visible = aggregatedVisible && isShown && windowVisibility == View.VISIBLE &&
-                getGlobalVisibleRect(visibleRect),
+            visible = isShown && windowVisibility == View.VISIBLE && width > 0 && height > 0,
             started = lifecycleOwner?.lifecycle?.currentState?.isAtLeast(Lifecycle.State.STARTED) == true,
             interactive = power?.isInteractive == true,
             surfaceReady = isAvailable,
         )
+        if (gate != previousGate) {
+            android.util.Log.i("TuzionPreview", "Editor gate $gate")
+            if (!gate.open) receivedFrame = false
+            previousGate = gate
+        }
         worker.visible(gate.open)
     }
 
@@ -255,8 +286,10 @@ private class PreviewTextureView(
 
     override fun onSurfaceTextureAvailable(texture: SurfaceTexture, width: Int, height: Int) {
         if (!disposed) {
+            receivedFrame = false
             worker.surface(texture, width, height)
             syncGate()
+            post { syncGate() }
         }
     }
 
@@ -264,6 +297,7 @@ private class PreviewTextureView(
         if (!disposed) {
             worker.resize(texture, width, height)
             syncGate()
+            post { syncGate() }
         }
     }
 
@@ -273,7 +307,12 @@ private class PreviewTextureView(
         return worker.destroySurface(texture)
     }
 
-    override fun onSurfaceTextureUpdated(texture: SurfaceTexture) = Unit
+    override fun onSurfaceTextureUpdated(texture: SurfaceTexture) {
+        if (!receivedFrame) {
+            receivedFrame = true
+            android.util.Log.i("TuzionPreview", "TextureView consumed a GPU frame")
+        }
+    }
 
     fun dispose() {
         if (disposed) return
@@ -287,7 +326,7 @@ private class PreviewTextureView(
 private data class PreviewTarget(val texture: SurfaceTexture, val generation: Long, val width: Int, val height: Int)
 private class PreviewInput(
     val photo: Bitmap, val scene: PhotoScene, val fps: Int, val regional: RegionRenderInput,
-    val playing: Boolean,
+    val playing: Boolean, val placement: PreviewPlacement?,
 )
 private data class PreviewRequest(
     val serial: Long, val target: PreviewTarget?, val input: PreviewInput?,
@@ -366,17 +405,18 @@ private class PreviewWorker(context: Context, private val callback: (LivePhotoPr
         }
     }
 
-    fun submit(photo: Bitmap, scene: PhotoScene, fps: Int, regional: RegionRenderInput, playing: Boolean) =
+    fun submit(photo: Bitmap, scene: PhotoScene, fps: Int, regional: RegionRenderInput, playing: Boolean,
+        placement: PreviewPlacement?) =
         synchronized(lock) {
         if (request.disposed) return@synchronized
         val old = request.input
-        if (old != null && old.playing == playing && previewSameInput(old.photo, old.scene, old.fps, old.regional,
+        if (old != null && old.playing == playing && old.placement == placement && previewSameInput(old.photo, old.scene, old.fps, old.regional,
                 photo, scene, fps, regional)) return@synchronized
         val sourceChanged = old == null || !previewSameSource(old.photo, old.regional.sourceId, photo, regional.sourceId)
         if (sourceChanged) hasPresented = false
         // Same-source slider/brush edits may finish one coherent in-flight frame rather than
         // starve forever under input. Source, gate, generation and play changes interrupt work.
-        changeLocked(request.copy(input = PreviewInput(photo, scene, fps, regional, playing)),
+        changeLocked(request.copy(input = PreviewInput(photo, scene, fps, regional, playing, placement)),
             interrupt = sourceChanged || old?.playing != playing, immediate = sourceChanged)
         reportLocked(if (hasPresented) LivePhotoPreviewStatus.UPDATING else LivePhotoPreviewStatus.PREPARING)
     }
@@ -547,7 +587,8 @@ private class PreviewWorker(context: Context, private val callback: (LivePhotoPr
         val input = snapshot.input ?: return
         val gateOpen = snapshot.visible && target.width > 0 && target.height > 0
         if (!gateOpen || !isCurrent(snapshot)) return
-        if (lastSerial != snapshot.serial) {
+        val newSerial = lastSerial != snapshot.serial
+        if (newSerial) {
             missed = 0
             lastSerial = snapshot.serial
         }
@@ -618,7 +659,9 @@ private class PreviewWorker(context: Context, private val callback: (LivePhotoPr
                 if (!previewAccepts(snapshot.workEpoch, request.workEpoch, request.visible, request.disposed)) return
                 clock.time(SystemClock.elapsedRealtimeNanos())
             }
-            val presented = engine.draw(target.generation, time)
+            val presented = engine.draw(target.generation, time, input.placement)
+            if (newSerial && presented) android.util.Log.i("TuzionPreview",
+                "Presented serial=${snapshot.serial}, layers=${regional.renderLayers.size}, motion=$motion, playing=${input.playing}, time=$time")
             synchronized(lock) {
                 if (!previewAccepts(snapshot.workEpoch, request.workEpoch, request.visible, request.disposed)) return
                 val latest = snapshot.serial == request.serial

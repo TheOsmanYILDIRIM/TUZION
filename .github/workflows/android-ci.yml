@@ -15,7 +15,7 @@ on:
       emulator_suite:
         description: Smoke suite matching the checked-out source
         type: choice
-        options: [unified, regional, effects, framing, foundation]
+        options: [unified, preview, regional, effects, framing, foundation]
         default: unified
 
 permissions:
@@ -90,7 +90,7 @@ jobs:
 
   emulator:
     needs: verify
-    if: (github.event_name == 'workflow_dispatch' && inputs.run_emulator) || (github.event_name == 'pull_request' && contains(github.event.pull_request.labels.*.name, 'emulator'))
+    if: (github.event_name == 'workflow_dispatch' && inputs.run_emulator) || (github.event_name == 'pull_request' && (contains(github.event.pull_request.labels.*.name, 'emulator') || github.head_ref == 'fix/1005-live-preview'))
     uses: ./.github/workflows/wave3-emulator-smoke.yml
     with:
-      suite: ${{ inputs.emulator_suite || 'unified' }}
+      suite: ${{ github.head_ref == 'fix/1005-live-preview' && 'preview' || inputs.emulator_suite || 'unified' }}
