@@ -37,4 +37,7 @@
     <string name="regional_lifetime">Lifetime (s)</string>
     <string name="regional_eyedropper">Sample source color</string>
     <string name="regional_not_rendered">Not rendered</string>
+    <string name="regional_brush_softness">Brush softness</string>
+    <string name="regional_edge_softness">Edge softness</string>
+    <string name="regional_spread">Spread</string>
 </resources>

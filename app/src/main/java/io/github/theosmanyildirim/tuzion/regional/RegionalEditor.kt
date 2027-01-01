@@ -41,9 +41,10 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlin.math.*
 
-private data class MaskOverlay(val image: ImageBitmap, val center: UV, val revision: String)
-private fun overlay(mask: RegionMask): MaskOverlay {
-    val weights = mask.copyWeights()
+private data class OverlayKey(val revision: String, val softness: Float, val spread: Float)
+private data class MaskOverlay(val image: ImageBitmap, val center: UV, val key: OverlayKey)
+private fun overlay(mask: RegionMask, key: OverlayKey): MaskOverlay {
+    val weights = effectiveMaskWeights(mask,key.softness,key.spread)
     var sum = 0L; var sx = 0.0; var sy = 0.0
     val pixels = IntArray(weights.size) { i ->
         val a = weights[i].toInt() and 255
@@ -53,7 +54,7 @@ private fun overlay(mask: RegionMask): MaskOverlay {
     val image = Bitmap.createBitmap(pixels,mask.width,mask.height,Bitmap.Config.ARGB_8888).asImageBitmap()
     val center = if (sum == 0L) UV(.5f,.5f) else UV((sx/sum/mask.width).toFloat().coerceIn(0f,1f),
         (sy/sum/mask.height).toFloat().coerceIn(0f,1f))
-    return MaskOverlay(image,center,mask.revision)
+    return MaskOverlay(image,center,key)
 }
 
 
@@ -209,10 +210,14 @@ internal class RegionalEditorState {
 internal fun RegionalPaintOverlay(projection: CanvasProjection, layer: RegionLayer?,
     state: RegionalEditorState, modifier: Modifier = Modifier) {
     val mask = layer?.mask
-    val prepared by produceState<MaskOverlay?>(null, layer?.id, mask?.revision) {
-        value = if (mask != null) withContext(Dispatchers.Default) { overlay(mask) } else null
+    val key = layer?.let { OverlayKey(it.mask.revision,it.params.edgeSoftness,it.params.spread) }
+    // Do not generate the overlay while hidden; discard stale derived images.
+    val prepared by produceState<MaskOverlay?>(null, layer?.id, key, state.showMask) {
+        value = null
+        if (state.showMask && mask != null && key != null)
+            value = withContext(Dispatchers.Default) { overlay(mask,key) }
     }
-    val maskImage = prepared?.takeIf { it.revision == mask?.revision }
+    val maskImage = prepared?.takeIf { state.showMask && it.key == key }
     Canvas(modifier) {
         val v = projection
         val d = v.display
@@ -241,7 +246,7 @@ internal fun RegionalPaintOverlay(projection: CanvasProjection, layer: RegionLay
             // A visible provisional stroke/cursor immediately follows touch, even while
             // the bounded worker or GPU upload is preparing the new immutable mask.
             val radius = state.strokeBrush.radius * min(v.image.w, v.image.h)
-            val tint = if (state.strokeBrush.erase) Color(0xffffb85c) else Color(0xff00dfff)
+            val tint = if (state.strokeBrush.erase) Color(0xffffb85c) else Color(0xffb78cff)
             var previous: Offset? = null
             val processed = if (maskImage != null && state.transientProject != null)
                 (state.previewPointCount - 1).coerceAtLeast(0) else 0
@@ -251,6 +256,7 @@ internal fun RegionalPaintOverlay(projection: CanvasProjection, layer: RegionLay
                     val p = v.point(uv)
                     val pos = Offset(p.x, p.y)
                     if (!state.eyedrop && state.showMask && index >= processed) {
+                        // Provisional raw gesture indicator, not effective falloff.
                         val before = previous
                         if (before == null || index == processed) drawCircle(tint.copy(alpha = .34f), radius, pos)
                         else drawLine(tint.copy(alpha = .34f), before, pos, radius * 2f, cap = StrokeCap.Round)
@@ -321,7 +327,16 @@ internal fun RegionalEditor(project: RegionProject, type: RegionType, state: Reg
             }
             RegionSlider(R.string.regional_radius,state.brush.radius,.005f.. .2f,allowed) { state.brush=state.brush.copy(radius=it) }
             RegionSlider(R.string.regional_strength,state.brush.strength,.01f..1f,allowed) { state.brush=state.brush.copy(strength=it) }
+            RegionSlider(R.string.regional_brush_softness,1f-state.brush.hardness,0f..1f,allowed,percent=true) {
+                state.brush=state.brush.copy(hardness=1f-it)
+            }
             val p = selected.params
+            RegionSlider(R.string.regional_edge_softness,p.edgeSoftness,0f..MAX_REGION_FALLOFF,allowed,percent=true) {
+                update { l -> l.copy(params=l.params.copy(edgeSoftness=it)) }
+            }
+            RegionSlider(R.string.regional_spread,p.spread,0f..MAX_REGION_FALLOFF,allowed,percent=true) {
+                update { l -> l.copy(params=l.params.copy(spread=it)) }
+            }
             val angle = atan2(p.directionY,p.directionX)*180f/PI.toFloat()
             RegionSlider(R.string.regional_direction,angle,-180f..180f,allowed) {
                 val rad=it*PI.toFloat()/180f
@@ -338,7 +353,6 @@ internal fun RegionalEditor(project: RegionProject, type: RegionType, state: Reg
                 Text(stringResource(R.string.advanced_settings))
             }
             if (state.advanced) {
-                RegionSlider(R.string.regional_hardness,state.brush.hardness,0f..1f,allowed) { state.brush=state.brush.copy(hardness=it) }
                 Row(verticalAlignment=Alignment.CenterVertically) {
                     Switch(state.showArrow,{state.showArrow=it},enabled=allowed); Text(stringResource(R.string.regional_arrow))
                 }
@@ -375,11 +389,14 @@ internal fun RegionalEditor(project: RegionProject, type: RegionType, state: Reg
 
 @Composable
 private fun RegionSlider(label: Int,value: Float,range: ClosedFloatingPointRange<Float>,enabled: Boolean,
-                         onChange: (Float)->Unit) {
+                         percent: Boolean = false, onChange: (Float)->Unit) {
     val name = stringResource(label)
     Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.SpaceBetween) {
         Text(name,style=MaterialTheme.typography.labelSmall)
-        Text(java.lang.String.format(LocalConfiguration.current.locales[0],"%.3f",value),style=MaterialTheme.typography.labelSmall)
+        Text(if (percent) java.text.NumberFormat.getPercentInstance(LocalConfiguration.current.locales[0]).format(value.toDouble())
+            else java.lang.String.format(LocalConfiguration.current.locales[0],"%.3f",value),style=MaterialTheme.typography.labelSmall)
     }
-    Slider(value,onChange,valueRange=range,enabled=enabled,modifier=Modifier.semantics { contentDescription = name })
+    Slider(value,onChange,valueRange=range,enabled=enabled,
+        steps=if (percent) ((range.endInclusive-range.start)*100).roundToInt().minus(1).coerceAtLeast(0) else 0,
+        modifier=Modifier.semantics { contentDescription = name })
 }

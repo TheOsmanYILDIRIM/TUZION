@@ -37,4 +37,7 @@
     <string name="regional_lifetime">Yaşam süresi (sn)</string>
     <string name="regional_eyedropper">Kaynaktan renk al</string>
     <string name="regional_not_rendered">Görüntülenmiyor</string>
+    <string name="regional_brush_softness">Fırça yumuşaklığı</string>
+    <string name="regional_edge_softness">Kenar yumuşaklığı</string>
+    <string name="regional_spread">Yayılma</string>
 </resources>
