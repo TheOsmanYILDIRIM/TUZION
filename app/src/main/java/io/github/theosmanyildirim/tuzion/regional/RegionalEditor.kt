@@ -24,6 +24,7 @@ import androidx.compose.ui.graphics.drawscope.withTransform
 import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.graphics.StrokeCap
 import io.github.theosmanyildirim.tuzion.ui.CanvasProjection
+import io.github.theosmanyildirim.tuzion.ui.CompactParameter
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.delay
 import androidx.compose.ui.input.pointer.pointerInput
@@ -471,15 +472,19 @@ internal fun RegionalEditor(project: RegionProject, type: RegionType, state: Reg
 private fun RegionSlider(label: Int,value: Float,range: ClosedFloatingPointRange<Float>,enabled: Boolean,
                          percent: Boolean = false, onChange: (Float)->Unit) {
     val name = stringResource(label)
-    Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.SpaceBetween) {
-        Text(name,style=MaterialTheme.typography.labelSmall)
-        Text(if (percent) java.text.NumberFormat.getPercentInstance(LocalConfiguration.current.locales[0]).format(value.toDouble())
-            else java.lang.String.format(LocalConfiguration.current.locales[0],"%.3f",value),style=MaterialTheme.typography.labelSmall)
-    }
-    // Quantize percentage edits without adding a crowded rail of tick marks.
-    Slider(value,{ next -> onChange(if (percent) ((next*100).roundToInt()/100f)
-        .coerceIn(range.start,range.endInclusive) else next) },valueRange=range,enabled=enabled,
-        modifier=Modifier.semantics { contentDescription = name })
+    val locale = LocalConfiguration.current.locales[0]
+    val display = if (percent) java.text.NumberFormat.getPercentInstance(locale).format(value.toDouble())
+        else java.text.NumberFormat.getNumberInstance(locale).apply {
+            maximumFractionDigits = when(label) {
+                R.string.regional_direction, R.string.regional_count -> 0
+                else -> if(range.endInclusive <= .2f) 3 else 2
+            }
+            minimumFractionDigits = 0
+            isGroupingUsed = false
+        }.format(value.toDouble())
+    CompactParameter(name, display, value, range, enabled, { next ->
+        onChange(if (percent) ((next*100).roundToInt()/100f).coerceIn(range.start,range.endInclusive) else next)
+    })
 }
 
 private fun motionKindLabel(kind: RegionalMotionKind): Int = when (kind) {

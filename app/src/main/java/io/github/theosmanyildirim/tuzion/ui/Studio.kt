@@ -16,11 +16,21 @@ import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.GridItemSpan
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.draw.clip
 import androidx.compose.foundation.background
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
@@ -43,19 +53,23 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.delay
 
 private object StudioTokens {
-    val gap = 16.dp
-    val inset = 20.dp
-    val shape = RoundedCornerShape(24.dp)
-    val light = lightColorScheme(primary = Color(0xFF235D54), onPrimary = Color.White,
-        background = Color(0xFFF6F5F1), surface = Color(0xFFF6F5F1),
-        surfaceVariant = Color(0xFFE2E8E1), onSurface = Color(0xFF17221F),
-        onSurfaceVariant = Color(0xFF414D48), primaryContainer = Color(0xFFCBE8DF),
-        onPrimaryContainer = Color(0xFF10382E))
-    val dark = darkColorScheme(primary = Color(0xFF9ED6C6), onPrimary = Color(0xFF10372E),
-        background = Color(0xFF121715), surface = Color(0xFF121715),
-        surfaceVariant = Color(0xFF29332F), onSurface = Color(0xFFE7EEE9),
-        onSurfaceVariant = Color(0xFFBECBC4), primaryContainer = Color(0xFF27594C),
-        onPrimaryContainer = Color(0xFFC9F1E4))
+    val gap = 12.dp
+    val inset = 16.dp
+    val shape = RoundedCornerShape(16.dp)
+    val light = lightColorScheme(primary = Color(0xFF5B42A4), onPrimary = Color.White,
+        secondary = Color(0xFF365D92), onSecondary = Color.White,
+        secondaryContainer = Color(0xFFE3E9FA), onSecondaryContainer = Color(0xFF243455),
+        tertiary = Color(0xFF38678B), background = Color(0xFFF5F6FA), surface = Color(0xFFF5F6FA),
+        surfaceVariant = Color(0xFFE9ECF4), onSurface = Color(0xFF182134),
+        onSurfaceVariant = Color(0xFF4D566C), primaryContainer = Color(0xFFE8E0FF),
+        onPrimaryContainer = Color(0xFF392277), outline = Color(0xFF828BA2))
+    val dark = darkColorScheme(primary = Color(0xFFBDA8F5), onPrimary = Color(0xFF241545),
+        secondary = Color(0xFF91C9F1), onSecondary = Color(0xFF102D47),
+        secondaryContainer = Color(0xFF26364F), onSecondaryContainer = Color(0xFFDBE9FF),
+        tertiary = Color(0xFF81C8ED), background = Color(0xFF101522), surface = Color(0xFF101522),
+        surfaceVariant = Color(0xFF1C2536), onSurface = Color(0xFFE9EDF7),
+        onSurfaceVariant = Color(0xFFB8C1D5), primaryContainer = Color(0xFF413365),
+        onPrimaryContainer = Color(0xFFE8DDFF), outline = Color(0xFF727F97))
 }
 
 private enum class Page(val title: Int) {
@@ -208,7 +222,7 @@ internal fun Studio(resumeRevision: Int, onThemeChanged: (Boolean) -> Unit) {
                 busy = true
                 try {
                     when (val imported = store.importItem(uri, data?.flags ?: 0, items)) {
-                        is ImportResult.Success -> { change(imported.item); importRevision++; editorOpen = true }
+                        is ImportResult.Success -> { store.invalidateThumbnail(imported.item.uri); change(imported.item); importRevision++; editorOpen = true }
                         is ImportResult.Error -> notify(when (imported.failure) {
                             ImportFailure.INVALID -> R.string.import_invalid
                             ImportFailure.PERMISSION -> R.string.import_permission
@@ -318,16 +332,18 @@ internal fun Studio(resumeRevision: Int, onThemeChanged: (Boolean) -> Unit) {
         Scaffold(
             snackbarHost = { SnackbarHost(snack) },
             bottomBar = {
-                Column(Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.surface)) {
+                Column(Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.surface).navigationBarsPadding()) {
                     if (editing && item != null) {
                         Button(onClick = { applyWallpaper(item) },
                             enabled = !busy && !paintBusy && !savingRegion && pendingApplyUri == null &&
                                 regionReady,
-                            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp)) {
+                            modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp).heightIn(min = 48.dp),
+                            shape = RoundedCornerShape(14.dp)) {
                             Text(stringResource(R.string.apply_wallpaper))
                         }
                     }
-                if (!editing) NavigationBar(containerColor = MaterialTheme.colorScheme.surfaceVariant,
+                if (!editing) NavigationBar(modifier = Modifier.height(64.dp), windowInsets = WindowInsets(0, 0, 0, 0),
+                    containerColor = MaterialTheme.colorScheme.surfaceVariant,
                     contentColor = MaterialTheme.colorScheme.onSurfaceVariant) {
                     Page.entries.forEach { destination ->
                         NavigationBarItem(selected = page == destination, onClick = { page = destination },
@@ -354,15 +370,9 @@ internal fun Studio(resumeRevision: Int, onThemeChanged: (Boolean) -> Unit) {
                                 busy || pendingApplyUri != null, paintBusy, ::closeEditor, ::stageEdit,
                                 ::commitDraft, ::stageRegion, { paintBusy = it }, ::retryRegion)
                         } else {
-                            Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())
-                                .padding(horizontal = StudioTokens.inset, vertical = 12.dp),
-                                verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                                LibraryHeader(items.size, busy, openPicker)
-                                if (items.isEmpty()) EmptyLibrary()
-                                LibraryItems(items, selected, busy) { chosen ->
-                                    change(chosen)
-                                    editorOpen = true
-                                }
+                            LibraryGallery(items, selected, busy, store, importRevision, openPicker) { chosen ->
+                                change(chosen)
+                                editorOpen = true
                             }
                         }
                     }
@@ -418,7 +428,7 @@ private fun NavigationGlyph(page: Page) {
 private fun Heading(title: Int, subtitle: Int) {
     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
         Text(stringResource(R.string.app_name), style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
-        Text(stringResource(title), style = MaterialTheme.typography.headlineLarge)
+        Text(stringResource(title), style = MaterialTheme.typography.headlineSmall)
         Text(stringResource(subtitle), style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
     }
 }
@@ -430,8 +440,18 @@ private fun Panel(content: @Composable ColumnScope.() -> Unit) {
 }
 @Composable
 private fun LibraryHeader(count: Int, busy: Boolean, onImport: () -> Unit) {
-    Heading(R.string.nav_library, R.string.library_intro)
-    Button(onClick = onImport, enabled = !busy, modifier = Modifier.fillMaxWidth()) { Text(stringResource(R.string.import_media)) }
+    val importLabel = stringResource(R.string.import_media)
+    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        Box(Modifier.size(48.dp).clip(RoundedCornerShape(12.dp)).background(Color(0xFF171F30)), contentAlignment = Alignment.Center) {
+            Image(painterResource(R.drawable.tuzion_leaf_foreground), contentDescription = null, modifier = Modifier.fillMaxSize())
+        }
+        Column(Modifier.weight(1f)) {
+            Text(stringResource(R.string.app_name), style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
+            Text(stringResource(R.string.nav_library), style = MaterialTheme.typography.headlineSmall)
+        }
+    }
+    Button(onClick = onImport, enabled = !busy, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
+        shape = StudioTokens.shape) { Text(importLabel) }
     if (busy) LinearProgressIndicator(Modifier.fillMaxWidth())
     Text(stringResource(R.string.item_count, count), style = MaterialTheme.typography.labelLarge)
 }
@@ -447,17 +467,49 @@ internal fun itemName(item: LocalItem): String =
     item.name.ifBlank { stringResource(if (item.kind == "photo") R.string.photo else R.string.video) }
 
 @Composable
-private fun LibraryItems(items: List<LocalItem>, selected: String?, busy: Boolean, onSelect: (LocalItem) -> Unit) {
-    if (items.isEmpty()) return
-    Text(stringResource(R.string.collection), style = MaterialTheme.typography.titleLarge)
-    items.forEach { item ->
-        val chosen = selected == item.uri
-        Card(onClick = { onSelect(item) }, enabled = !busy, modifier = Modifier.fillMaxWidth(),
-            colors = CardDefaults.cardColors(containerColor = if (chosen) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceVariant)) {
-            Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                Text(itemName(item), style = MaterialTheme.typography.titleMedium, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                Text(stringResource(if (item.kind == "photo") R.string.photo else R.string.video), style = MaterialTheme.typography.labelMedium)
-                if (chosen) Text(stringResource(R.string.selected_draft), style = MaterialTheme.typography.labelMedium)
+private fun LibraryGallery(items: List<LocalItem>, selected: String?, busy: Boolean,
+    store: SelectionStore, revision: Int, onImport: () -> Unit, onSelect: (LocalItem) -> Unit) {
+    LazyVerticalGrid(columns = GridCells.Adaptive(144.dp), modifier = Modifier.fillMaxSize(),
+        contentPadding = PaddingValues(horizontal = StudioTokens.inset, vertical = 12.dp),
+        horizontalArrangement = Arrangement.spacedBy(10.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        item(span = { GridItemSpan(maxLineSpan) }) {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) { LibraryHeader(items.size, busy, onImport) }
+        }
+        if (items.isEmpty()) item(span = { GridItemSpan(maxLineSpan) }) { EmptyLibrary() }
+        else {
+            item(span = { GridItemSpan(maxLineSpan) }) {
+                Text(stringResource(R.string.collection), style = MaterialTheme.typography.titleMedium)
+            }
+            items(items.size, key = { items[it].uri }) { index ->
+                val item = items[index]
+                val chosen = selected == item.uri
+                val thumbnail by produceState<Bitmap?>(null, item.uri, revision) {
+                    value = store.thumbnail(item)
+                }
+                Card(onClick = { onSelect(item) }, enabled = !busy, modifier = Modifier.fillMaxWidth(),
+                    shape = StudioTokens.shape,
+                    colors = CardDefaults.cardColors(containerColor = if (chosen)
+                        MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceVariant)) {
+                    Box(Modifier.fillMaxWidth().aspectRatio(1.2f).background(Color(0xFF202A3D)),
+                        contentAlignment = Alignment.Center) {
+                        val image = thumbnail
+                        if (image != null) Image(image.asImageBitmap(), contentDescription = null,
+                            modifier = Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
+                        else Canvas(Modifier.size(32.dp)) {
+                            val ink = Color(0xFF8798B5)
+                            drawRect(ink, Offset(2f, 2f), Size(size.width-4f,size.height-4f), style=Stroke(2.dp.toPx()))
+                            drawLine(ink, Offset(3f,size.height*.72f),Offset(size.width*.48f,size.height*.37f),2.dp.toPx())
+                            drawLine(ink, Offset(size.width*.48f,size.height*.37f),Offset(size.width-3f,size.height*.72f),2.dp.toPx())
+                        }
+                        if (item.kind == "video") Text("▶", color = Color.White, modifier = Modifier.align(Alignment.BottomEnd)
+                            .padding(8.dp), style = MaterialTheme.typography.titleMedium)
+                    }
+                    Column(Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                        Text(itemName(item), style = MaterialTheme.typography.labelLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        Text(stringResource(if (chosen) R.string.selected_draft else if (item.kind == "photo") R.string.photo else R.string.video),
+                            style = MaterialTheme.typography.labelSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    }
+                }
             }
         }
     }
