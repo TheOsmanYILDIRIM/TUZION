@@ -112,4 +112,10 @@
     <string name="editor_pause_pending">Bu derlemede duraklatma bağlı değil</string>
     <string name="editor_zoom_step">Yakınlaştırmayı değiştir</string>
     <string name="editor_zoom_value">%1$.1f×</string>
+    <string name="editor_crop_short">Duvar kâğıdı</string>
+    <string name="editor_particles_short">Parçacık</string>
+    <string name="editor_settings_short">Ayarlar</string>
+    <string name="color_group_light">Işık</string>
+    <string name="color_group_tone">Renk tonu</string>
+    <string name="color_group_finish">Son dokunuş</string>
 </resources>

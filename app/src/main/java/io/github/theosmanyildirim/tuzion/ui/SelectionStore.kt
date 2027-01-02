@@ -48,6 +48,15 @@ internal class SelectionStore(context: Context) {
     private val selection = app.getSharedPreferences("tuzion_selection_v1", Context.MODE_PRIVATE)
     private val library = app.getSharedPreferences("tuzion_library_v1", Context.MODE_PRIVATE)
     private val decodeLock = Mutex()
+    private val thumbnails = object : android.util.LruCache<String, Bitmap>(8 * 1024 * 1024) {
+        override fun sizeOf(key: String, value: Bitmap): Int = value.allocationByteCount
+    }
+
+    fun invalidateThumbnail(uri: String) { thumbnails.remove(uri) }
+    suspend fun thumbnail(item: LocalItem): Bitmap? {
+        thumbnails.get(item.uri)?.let { return it }
+        return preview(item, 320)?.also { thumbnails.put(item.uri, it) }
+    }
     private val regions = RegionStore(app.filesDir)
     private val limit = 100
 
@@ -198,7 +207,7 @@ internal class SelectionStore(context: Context) {
     }
 
     /** One decoder at a time; only selected item decoded, never full-size photos or video playback. */
-    suspend fun preview(item: LocalItem): Bitmap? = withContext(Dispatchers.IO) {
+    suspend fun preview(item: LocalItem, maxEdge: Int = 1200): Bitmap? = withContext(Dispatchers.IO) {
         decodeLock.withLock {
             try {
                 val uri = Uri.parse(item.uri)
@@ -207,7 +216,7 @@ internal class SelectionStore(context: Context) {
                     ImageDecoder.decodeBitmap(ImageDecoder.createSource(resolver, uri)) { decoder, info, _ ->
                         val w = info.size.width.coerceAtLeast(1)
                         val h = info.size.height.coerceAtLeast(1)
-                        val scale = minOf(1f, 1200f / maxOf(w, h))
+                        val scale = minOf(1f, maxEdge.coerceIn(1, 1200).toFloat() / maxOf(w, h))
                         decoder.setTargetSize((w * scale).roundToInt().coerceAtLeast(1),
                             (h * scale).roundToInt().coerceAtLeast(1))
                         decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
@@ -218,7 +227,7 @@ internal class SelectionStore(context: Context) {
                         retriever.setDataSource(app, uri)
                         val w = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH)?.toIntOrNull()?.coerceAtLeast(1) ?: 768
                         val h = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_HEIGHT)?.toIntOrNull()?.coerceAtLeast(1) ?: 768
-                        val scale = minOf(1f, 768f / maxOf(w, h))
+                        val scale = minOf(1f, maxEdge.coerceIn(1, 768).toFloat() / maxOf(w, h))
                         retriever.getScaledFrameAtTime(-1, MediaMetadataRetriever.OPTION_CLOSEST_SYNC,
                             (w * scale).roundToInt().coerceAtLeast(1), (h * scale).roundToInt().coerceAtLeast(1))
                     } finally { retriever.release() }

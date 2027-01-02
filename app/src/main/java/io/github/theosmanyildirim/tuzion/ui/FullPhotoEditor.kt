@@ -3,6 +3,11 @@ package io.github.theosmanyildirim.tuzion.ui
 import android.graphics.Bitmap
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.calculateCentroid
@@ -42,9 +47,10 @@ import io.github.theosmanyildirim.tuzion.graphics.LivePhotoPreviewStatus
 import io.github.theosmanyildirim.tuzion.regional.*
 import kotlin.math.roundToInt
 
-private enum class EditorTool(val label: Int) {
-    FRAME(R.string.framing), COLOR(R.string.fx_group_color), MOTION(R.string.editor_motion),
-    PARTICLES(R.string.editor_particles), SETTINGS(R.string.advanced_settings)
+private enum class EditorTool(val label: Int, val short: Int) {
+    FRAME(R.string.framing, R.string.framing), COLOR(R.string.fx_group_color, R.string.fx_group_color),
+    MOTION(R.string.editor_motion, R.string.editor_motion), PARTICLES(R.string.editor_particles, R.string.editor_particles_short),
+    SETTINGS(R.string.advanced_settings, R.string.editor_settings_short)
 }
 
 @Composable
@@ -85,9 +91,18 @@ internal fun FullPhotoEditor(item: LocalItem, photo: Bitmap?, loading: Boolean,
     val tools = if (item.kind == "photo") EditorTool.entries else listOf(EditorTool.FRAME, EditorTool.SETTINGS)
     val header: @Composable () -> Unit = {
         Row(Modifier.fillMaxWidth().padding(horizontal = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-            TextButton(onClick = onClose, enabled = !locked) { Text(stringResource(R.string.editor_back)) }
+            val backLabel = stringResource(R.string.editor_back)
+            IconButton(onClick = onClose, enabled = !locked, modifier = Modifier.semantics { contentDescription = backLabel }) {
+                val color = MaterialTheme.colorScheme.onSurface
+                Canvas(Modifier.size(20.dp)) {
+                    val y = size.height*.5f; val x = size.width*.22f
+                    drawLine(color, Offset(x,y),Offset(size.width*.85f,y),2.dp.toPx(),StrokeCap.Round)
+                    drawLine(color, Offset(x,y),Offset(size.width*.52f,size.height*.19f),2.dp.toPx(),StrokeCap.Round)
+                    drawLine(color, Offset(x,y),Offset(size.width*.52f,size.height*.81f),2.dp.toPx(),StrokeCap.Round)
+                }
+            }
             Column(Modifier.weight(1f)) {
-                Text(itemName(item), style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text(itemName(item), style = MaterialTheme.typography.bodyMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 Text(stringResource(if (regionDirty) R.string.region_unsaved else if (active) R.string.active_matches else R.string.draft_only),
                     style = MaterialTheme.typography.labelSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
@@ -117,36 +132,42 @@ internal fun FullPhotoEditor(item: LocalItem, photo: Bitmap?, loading: Boolean,
         }
     }
     val modes: @Composable () -> Unit = {
-        Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 4.dp),
-            horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
-            if (item.kind == "photo") {
-                // Optional explicit zoom control, shares the existing source-space
-                // camera with the pinch gesture. No separate editor or playback mode.
-                val zoomLabel = stringResource(R.string.editor_zoom_step)
-                TextButton(enabled = !locked, onClick = {
-                    scale = when {
-                        scale < 1.99f -> 2f
-                        scale < 3.99f -> 4f
-                        scale < 7.99f -> 8f
-                        else -> 1f
+        Column(Modifier.fillMaxWidth().padding(horizontal = 6.dp)) {
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
+                if (item.kind == "photo") {
+                    val zoomLabel = stringResource(R.string.editor_zoom_step)
+                    TextButton(enabled = !locked, contentPadding = PaddingValues(horizontal = 6.dp), onClick = {
+                        scale = when {
+                            scale < 1.99f -> 2f
+                            scale < 3.99f -> 4f
+                            scale < 7.99f -> 8f
+                            else -> 1f
+                        }
+                        if (scale == 1f) { focalU = .5f; focalV = .5f }
+                    }, modifier = Modifier.widthIn(min=48.dp).semantics { contentDescription = zoomLabel }) {
+                        Text(stringResource(R.string.editor_zoom_value, scale), style = MaterialTheme.typography.labelMedium)
                     }
-                    if (scale == 1f) { focalU = .5f; focalV = .5f }
-                }, modifier = Modifier.semantics { contentDescription = zoomLabel }) {
-                    Text(stringResource(R.string.editor_zoom_value, scale))
+                }
+                EditorMode(Modifier.weight(1f), stringResource(R.string.editor_source_fit), stringResource(R.string.editor_source_fit),
+                    fit, !locked) { cropMode = false }
+                EditorMode(Modifier.weight(1f), stringResource(R.string.editor_crop_short), stringResource(R.string.editor_wallpaper_crop),
+                    !fit, !locked) { cropMode = true }
+                val resetLabel = stringResource(R.string.regional_fit)
+                IconButton(enabled = !locked, onClick = { scale = 1f; focalU = .5f; focalV = .5f },
+                    modifier = Modifier.semantics { contentDescription = resetLabel }) {
+                    val color = MaterialTheme.colorScheme.onSurface
+                    Canvas(Modifier.size(20.dp)) {
+                        val t=2.dp.toPx(); val a=size.width*.18f; val b=size.width*.82f; val d=size.width*.22f
+                        for (x in listOf(a,b)) for (y in listOf(a,b)) {
+                            drawLine(color,Offset(x,y),Offset(x+(if(x==a)d else -d),y),t,StrokeCap.Round)
+                            drawLine(color,Offset(x,y),Offset(x,y+(if(y==a)d else -d)),t,StrokeCap.Round)
+                        }
+                    }
                 }
             }
-            FilterChip(selected = fit, enabled = !locked, onClick = { cropMode = false },
-                label = { Text(stringResource(R.string.editor_source_fit)) })
-            FilterChip(selected = !fit, enabled = !locked, onClick = { cropMode = true },
-                label = { Text(stringResource(R.string.editor_wallpaper_crop)) })
-            if (!fit) {
-                FilterChip(selected = !landscape, enabled = !locked, onClick = { landscape = false },
-                    label = { Text(stringResource(R.string.portrait)) })
-                FilterChip(selected = landscape, enabled = !locked, onClick = { landscape = true },
-                    label = { Text(stringResource(R.string.landscape)) })
-            }
-            TextButton(enabled = !locked, onClick = { scale = 1f; focalU = .5f; focalV = .5f }) {
-                Text(stringResource(R.string.regional_fit))
+            if (!fit) Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                EditorMode(Modifier.weight(1f),stringResource(R.string.portrait),stringResource(R.string.portrait),!landscape,!locked) { landscape=false }
+                EditorMode(Modifier.weight(1f),stringResource(R.string.landscape),stringResource(R.string.landscape),landscape,!locked) { landscape=true }
             }
             if (item.kind == "photo" && !PREVIEW_PLAYBACK_BOUND)
                 Text(stringResource(R.string.editor_pause_pending), style = MaterialTheme.typography.labelSmall)
@@ -165,8 +186,9 @@ internal fun FullPhotoEditor(item: LocalItem, photo: Bitmap?, loading: Boolean,
         }
     }
     val panel: @Composable (Modifier) -> Unit = { modifier ->
-        if (panelOpen) Surface(modifier, color = MaterialTheme.colorScheme.surfaceVariant, tonalElevation = 2.dp) {
-            Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal = 10.dp, vertical = 4.dp)) {
+        if (panelOpen) Surface(modifier, color = MaterialTheme.colorScheme.surfaceVariant, shape = RoundedCornerShape(topStart = 14.dp, topEnd = 14.dp)) {
+            val scroll = key(tool) { rememberScrollState() }
+            Column(Modifier.fillMaxWidth().verticalScroll(scroll).padding(horizontal = 12.dp, vertical = 6.dp)) {
                 val enabled = !locked && photo != null
                 when (tool) {
                     EditorTool.FRAME -> {
@@ -207,29 +229,41 @@ internal fun FullPhotoEditor(item: LocalItem, photo: Bitmap?, loading: Boolean,
         }
     }
     val toolbar: @Composable () -> Unit = {
-        Row(Modifier.fillMaxWidth().padding(horizontal = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-            Row(Modifier.weight(1f).horizontalScroll(rememberScrollState()),
-                horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
-                tools.forEach { candidate ->
-                    FilterChip(selected = tool == candidate, enabled = !locked,
-                        onClick = {
-                            onCommit()
-                            panelOpen = !panelOpen || tool != candidate
-                            if (tool != candidate) state.eyedrop = false
-                            toolName = candidate.name
-                        }, label = { Text(stringResource(candidate.label)) })
-                }
-            }
-            if (panelOpen) {
-                val closeLabel = stringResource(R.string.editor_tools_close)
-                IconButton(onClick = { onCommit(); panelOpen = false }, enabled = !locked,
-                    modifier = Modifier.semantics { contentDescription = closeLabel }) {
-                    val color = MaterialTheme.colorScheme.onSurface
-                    Canvas(Modifier.size(20.dp)) {
-                        drawLine(color, Offset(size.width*.18f,size.height*.35f),
-                            Offset(size.width*.5f,size.height*.67f),strokeWidth=2.dp.toPx())
-                        drawLine(color, Offset(size.width*.5f,size.height*.67f),
-                            Offset(size.width*.82f,size.height*.35f),strokeWidth=2.dp.toPx())
+        BoxWithConstraints(Modifier.fillMaxWidth().padding(horizontal=4.dp)) {
+            val rows = if (maxWidth < 328.dp && tools.size > 3) tools.chunked(3) else listOf(tools)
+            Column {
+                rows.forEachIndexed { index, rowTools ->
+                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                        rowTools.forEach { candidate ->
+                            val chosen = tool == candidate
+                            val label = stringResource(candidate.label)
+                            val ink = if (chosen) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurfaceVariant
+                            Column(Modifier.weight(1f).heightIn(min=52.dp)
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(if (chosen) MaterialTheme.colorScheme.primaryContainer else Color.Transparent)
+                                .selectable(selected=chosen, enabled=!locked, role=Role.Tab, onClick = {
+                                    onCommit()
+                                    panelOpen = !panelOpen || tool != candidate
+                                    if (tool != candidate) state.eyedrop = false
+                                    toolName = candidate.name
+                                }).semantics { contentDescription=label },
+                                horizontalAlignment=Alignment.CenterHorizontally, verticalArrangement=Arrangement.Center) {
+                                ToolGlyph(candidate,ink)
+                                Text(stringResource(candidate.short), color=ink, style=MaterialTheme.typography.labelSmall,
+                                    maxLines=1, overflow=TextOverflow.Ellipsis)
+                            }
+                        }
+                        if (panelOpen && index == rows.lastIndex) {
+                            val closeLabel = stringResource(R.string.editor_tools_close)
+                            IconButton(onClick = { onCommit(); panelOpen=false },enabled=!locked,
+                                modifier=Modifier.semantics { contentDescription=closeLabel }) {
+                                val color=MaterialTheme.colorScheme.onSurface
+                                Canvas(Modifier.size(18.dp)) {
+                                    drawLine(color,Offset(size.width*.18f,size.height*.35f),Offset(size.width*.5f,size.height*.67f),2.dp.toPx(),StrokeCap.Round)
+                                    drawLine(color,Offset(size.width*.5f,size.height*.67f),Offset(size.width*.82f,size.height*.35f),2.dp.toPx(),StrokeCap.Round)
+                                }
+                            }
+                        }
                     }
                 }
             }
@@ -240,7 +274,7 @@ internal fun FullPhotoEditor(item: LocalItem, photo: Bitmap?, loading: Boolean,
     BoxWithConstraints(Modifier.fillMaxSize()) {
         val wide = maxWidth > maxHeight * 1.5f && maxWidth >= 500.dp
         val rail = minOf(280.dp, maxWidth * .35f)
-        val panelHeight = maxHeight * .40f
+        val panelHeight = maxHeight * .36f
         val sidePanelWidth = minOf(maxWidth * .30f, 280.dp)
         Row(Modifier.fillMaxSize()) {
             if (wide) Column(Modifier.width(rail).fillMaxHeight().verticalScroll(rememberScrollState())) {
@@ -280,12 +314,60 @@ internal fun FullPhotoEditor(item: LocalItem, photo: Bitmap?, loading: Boolean,
 }
 
 @Composable
+private fun EditorMode(modifier: Modifier, label: String, fullLabel: String, selected: Boolean, enabled: Boolean, onClick: ()->Unit) {
+    Box(modifier.heightIn(min=48.dp).clip(RoundedCornerShape(10.dp))
+        .background(if(selected) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceVariant)
+        .selectable(selected, enabled=enabled, role=Role.Tab, onClick=onClick)
+        .semantics { contentDescription=fullLabel }.padding(horizontal=4.dp),
+        contentAlignment=Alignment.Center) {
+        Text(label, style=MaterialTheme.typography.labelSmall, maxLines=1, overflow=TextOverflow.Ellipsis,
+            color=if(selected) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurfaceVariant)
+    }
+}
+
+@Composable
+private fun ToolGlyph(tool: EditorTool, ink: Color) {
+    Canvas(Modifier.size(20.dp)) {
+        val w=size.width; val h=size.height; val stroke=1.6.dp.toPx()
+        fun line(x1:Float,y1:Float,x2:Float,y2:Float) =
+            drawLine(ink,Offset(x1*w,y1*h),Offset(x2*w,y2*h),stroke,StrokeCap.Round)
+        when(tool) {
+            EditorTool.FRAME -> {
+                line(.12f,.32f,.12f,.12f); line(.12f,.12f,.32f,.12f)
+                line(.68f,.12f,.88f,.12f); line(.88f,.12f,.88f,.32f)
+                line(.12f,.68f,.12f,.88f); line(.12f,.88f,.32f,.88f)
+                line(.68f,.88f,.88f,.88f); line(.88f,.88f,.88f,.68f)
+            }
+            EditorTool.COLOR -> {
+                drawCircle(ink,w*.37f,Offset(w*.5f,h*.5f),style=Stroke(stroke))
+                drawArc(ink,90f,180f,true,Offset(w*.13f,h*.13f),Size(w*.74f,h*.74f))
+            }
+            EditorTool.MOTION -> {
+                for (i in 0..2) {
+                    val y=.20f+.29f*i
+                    val path=Path().apply { moveTo(w*.10f,h*y); cubicTo(w*.35f,h*(y-.20f),w*.62f,h*(y+.20f),w*.90f,h*y) }
+                    drawPath(path,ink,style=Stroke(stroke,cap=StrokeCap.Round))
+                }
+            }
+            EditorTool.PARTICLES -> {
+                drawCircle(ink,w*.10f,Offset(w*.23f,h*.28f))
+                drawCircle(ink,w*.14f,Offset(w*.68f,h*.19f))
+                drawCircle(ink,w*.08f,Offset(w*.48f,h*.57f))
+                drawCircle(ink,w*.12f,Offset(w*.78f,h*.76f))
+                drawCircle(ink,w*.065f,Offset(w*.19f,h*.83f))
+            }
+            EditorTool.SETTINGS -> for(i in 0..2) {
+                val y=.20f+.30f*i; line(.12f,y,.88f,y)
+                drawCircle(ink,w*.085f,Offset(w*(if(i==1).68f else .35f),h*y))
+            }
+        }
+    }
+}
+
+@Composable
 private fun EditorSlider(label: Int, value: Float, enabled: Boolean, onChange: (Float) -> Unit, onCommit: () -> Unit) {
     val name = stringResource(label)
-    Text(stringResource(R.string.slider_value, name, (value * 100).roundToInt()),
-        style = MaterialTheme.typography.labelMedium, modifier = Modifier.padding(horizontal = 6.dp))
-    Slider(value = value, onValueChange = onChange, onValueChangeFinished = onCommit,
-        enabled = enabled, modifier = Modifier.fillMaxWidth().padding(horizontal = 6.dp).semantics { contentDescription = name })
+    CompactParameter(name, "${(value * 100).roundToInt()}%", value, 0f..1f, enabled, onChange, onCommit)
 }
 
 @Composable
@@ -311,7 +393,7 @@ private fun PersistentPhotoCanvas(photo: Bitmap, item: LocalItem, scene: PhotoSc
     val description = stringResource(if (paintMode) R.string.regional_viewport
         else if (fit) R.string.editor_source_original else R.string.crop_preview_description)
     val density = LocalDensity.current
-    BoxWithConstraints(modifier.clipToBounds().background(Color(0xff16283a))) {
+    BoxWithConstraints(modifier.clipToBounds().background(Color(0xff0d1320))) {
         val vw = constraints.maxWidth
         val vh = constraints.maxHeight
         if (vw <= 0 || vh <= 0) return@BoxWithConstraints

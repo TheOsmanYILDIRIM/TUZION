@@ -448,7 +448,7 @@ class PhotoRenderer(private val assets: AssetManager) : AutoCloseable {
             if (placement != null) {
                 // Whole actual window, then clip to the original fitted/zoomed photo
                 // rectangle. No oversized EGL viewport, even at 8x zoom.
-                GL.glClearColor(22f / 255f, 40f / 255f, 58f / 255f, 1f)
+                GL.glClearColor(13f / 255f, 19f / 255f, 32f / 255f, 1f)
                 GL.glClear(GL.GL_COLOR_BUFFER_BIT)
                 val clip = placement.scissor(width, height)
                 GL.glEnable(GL.GL_SCISSOR_TEST)

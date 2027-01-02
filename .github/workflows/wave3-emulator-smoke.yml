@@ -10,7 +10,7 @@ permissions:
 jobs:
   smoke:
     runs-on: ubuntu-24.04
-    timeout-minutes: 35
+    timeout-minutes: ${{ inputs.suite == 'ui' && 12 || 35 }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
@@ -86,7 +86,7 @@ jobs:
           "$tools_dir/avdmanager" list avd | tee smoke-output/avds.txt
           test -f "$ANDROID_AVD_HOME/tuzion-review.avd/config.ini"
       - name: Install required pixel comparison utility
-        if: inputs.suite == 'unified' || inputs.suite == 'preview' || inputs.suite == 'catalog' || inputs.suite == 'regional' || inputs.suite == 'effects'
+        if: inputs.suite == 'unified' || inputs.suite == 'preview' || inputs.suite == 'catalog' || inputs.suite == 'ui' || inputs.suite == 'regional' || inputs.suite == 'effects'
         run: |
           sudo apt-get update
           sudo apt-get install -y imagemagick
@@ -168,6 +168,7 @@ jobs:
             unified) python3 scripts/unified-editor-smoke.py ;;
             preview) python3 scripts/live-preview-smoke.py ;;
             catalog) python3 scripts/live-preview-smoke.py --catalog ;;
+            ui) timeout 240s python3 -u scripts/ui-layout-smoke.py ;;
             foundation) ;;
             *) echo "Unknown smoke suite" >&2; exit 1 ;;
           esac

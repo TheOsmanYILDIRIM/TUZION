@@ -67,7 +67,16 @@ internal fun PhotoEffectsEditor(fx: PhotoEffects, enabled: Boolean,
             Text(stringResource(R.string.editor_color_reset))
         }
     }
-    ColorParameter.entries.forEach { parameter ->
+    listOf(ColorParameter.EXPOSURE, ColorParameter.CONTRAST, ColorParameter.HIGHLIGHTS, ColorParameter.SHADOWS,
+        ColorParameter.SATURATION, ColorParameter.TEMPERATURE, ColorParameter.VIGNETTE).forEach { parameter ->
+        val group = when(parameter) {
+            ColorParameter.EXPOSURE -> R.string.color_group_light
+            ColorParameter.SATURATION -> R.string.color_group_tone
+            ColorParameter.VIGNETTE -> R.string.color_group_finish
+            else -> null
+        }
+        if(group != null) Text(stringResource(group),style=MaterialTheme.typography.labelMedium,
+            color=MaterialTheme.colorScheme.primary,modifier=Modifier.padding(top=6.dp,bottom=2.dp))
         val value = parameter.value(fx)
         val display = if (parameter == ColorParameter.EXPOSURE) stringResource(R.string.fx_ev_value, value)
             else stringResource(R.string.fx_decimal_value, value)
@@ -80,10 +89,7 @@ internal fun PhotoEffectsEditor(fx: PhotoEffects, enabled: Boolean,
 private fun EffectSlider(label: Int, display: String, value: Float, range: ClosedFloatingPointRange<Float>,
     enabled: Boolean, onChange: (Float) -> Unit, onCommit: () -> Unit) {
     val name = stringResource(label)
-    Text(stringResource(R.string.fx_value, name, display), style = MaterialTheme.typography.labelLarge)
-    Slider(value = value, onValueChange = onChange, onValueChangeFinished = onCommit,
-        enabled = enabled, valueRange = range,
-        modifier = Modifier.fillMaxWidth().semantics { contentDescription = name })
+    CompactParameter(name, display, value, range, enabled, onChange, onCommit)
 }
 
 /** Actual existing GLES preview with extended grading. */
